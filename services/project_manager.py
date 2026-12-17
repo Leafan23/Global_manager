@@ -2,7 +2,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from config.settings import AppSettings
-from core.models import AssemblyScan
+from core.models import AssemblyScan, SUPPLY_FIELDS
 from core.structure import ProjectIndex
 from integrations.excel.specification import ExcelSpecification
 from integrations.kompas.assembly import KompasAssemblyReader
@@ -26,6 +26,37 @@ class ProjectManager:
         self.index = ProjectIndex.build(source, result) if result is not None else None
         self.scan = result
         self.detected_codes = infer_designation_codes(result) if result is not None else None
+
+    def updated_properties(self, path, selected, execution, original, desired):
+        """Patch only the saved fields. Other fields can be overridden in an occurrence."""
+        if selected is None:
+            return replace(self.scan, execution=execution, **vars(desired)), {}
+
+        changes = {key: value for key, value in vars(desired).items() if getattr(original, key) != value}
+        if desired.section.strip().casefold() == "прочие изделия":
+            changes.update({key: getattr(desired, key) for key in SUPPLY_FIELDS})
+        targets = {id(item.row) for item in self.index.by_model.get(path, ())
+                   if item.row.execution == execution or
+                   (item.row.execution < 0 and item.row.marking == selected.marking)}
+        targets.add(id(selected))
+        replacements = {}
+
+        def update(row):
+            fields = {}
+            children = tuple(update(child) for child in row.children)
+            if any(a is not b for a, b in zip(row.children, children)):
+                fields["children"] = children
+            if id(row) in targets:
+                fields.update(changes, execution=execution)
+                if "name" in changes:
+                    fields["property_name"] = desired.name
+                    fields["name"] = desired.name.strip() or path.stem
+            if not fields:
+                return row
+            replacements[id(row)] = replace(row, **fields)
+            return replacements[id(row)]
+
+        return replace(self.scan, rows=[update(row) for row in self.scan.rows]), replacements
 
     def read(self, path: Path, *, refresh_sources=False, embodiment=None) -> AssemblyScan:
         suffix = path.suffix.casefold()

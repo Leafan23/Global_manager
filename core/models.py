@@ -1,6 +1,12 @@
 from dataclasses import dataclass, field
 
 
+SUPPLY_FIELDS = {
+    "product_code": "Код продукции",
+    "supply_document": "Обозначение документа на поставку",
+    "supplier": "Поставщик",
+}
+
 PURCHASE_SECTIONS = frozenset({"прочие изделия", "стандартные изделия"})
 
 
@@ -26,7 +32,18 @@ class SpecificationRow:
     unit_price: float | None = None
     price_per_metre: float | None = None
     first_operation: str = ""
+    property_name: str | None = field(default=None, compare=False)
     missing_children: tuple["SpecificationRow", ...] = ()
+    unit: str = ""
+    quantity_missing: bool = False
+    execution: int = -1
+    product_code: str = ""
+    supply_document: str = ""
+    supplier: str = ""
+
+    @property
+    def is_other_assembly(self) -> bool:
+        return not self.detail and self.section.strip().casefold() == "прочие изделия"
 
 
 @dataclass(frozen=True)
@@ -37,3 +54,10 @@ class AssemblyScan:
     warnings: tuple[str, ...] = ()
     drawings_with_specification: frozenset[str] = frozenset()
     missing_children: tuple[SpecificationRow, ...] = ()
+    name: str = ""
+    section: str = ""
+    note: str = ""
+    execution: int = -1
+    product_code: str = ""
+    supply_document: str = ""
+    supplier: str = ""

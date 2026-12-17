@@ -32,6 +32,16 @@ class KompasComponent:
     is_body = False
     missing_children = ()
 
+    @cached_property
+    def execution(self):
+        from integrations.kompas.product_extras import EMBODIMENTS_MANAGER_IID
+        from pywintypes import com_error
+
+        try:
+            return KompasAssemblyReader.cast(self._dispatch, EMBODIMENTS_MANAGER_IID).CurrentEmbodimentIndex
+        except (com_error, AttributeError):
+            return -1
+
     def __init__(self, dispatch, directory: Path, attachments=None):
         self._dispatch = dispatch
         self._directory = directory
@@ -64,12 +74,29 @@ class KompasComponent:
     @property
     def note(self) -> str:
         note = self._properties.find("./property[@id='note']")
-        return note.get("value", "") if note is not None else ""
+        value = note.get("value", "") if note is not None else ""
+        if value.strip():
+            return value
+        if self._attachments is None or self.is_body or not self.source:
+            return ""
+        return self._attachments.note_for_source(self.source, self._dispatch, self.marking)
 
     @property
     def sheet_formats(self) -> str:
         formats = self._properties.find("./property[@id='format']")
         return formats.get("value", "") if formats is not None else ""
+
+    @property
+    def supply(self):
+        if self.is_body or self._attachments is None:
+            return {}
+        return self._attachments.supply_for_source(self.source, self.execution)
+
+    @property
+    def material_amount(self):
+        from integrations.kompas.product_extras import material_amount
+
+        return material_amount(self._properties)
 
     @property
     def material(self) -> str:
@@ -178,6 +205,7 @@ class KompasComponent:
 
 
 class KompasBody(KompasComponent):
+    execution = -1
     is_body = True
     detail = True
     source = ""
@@ -235,6 +263,9 @@ class _SourceProperties:
     manufacturing_method: str = ""
     first_operation: str = ""
     extras: tuple[SpecificationRow, ...] = ()
+    note: str = ""
+    # Indexed by the source model's execution number, including blank notes.
+    execution_notes: tuple[tuple[str, str], ...] = ()
 
 
 class KompasAttachments:
@@ -244,6 +275,7 @@ class KompasAttachments:
         self._document = document
         self._manager = reader.cast(document, PRODUCT_DATA_IID)
         self._directory = path.parent
+        self._supply = {}
         self._source_cache: dict[Path, _SourceProperties] = {}
         self._path = path
         self._drawing_specs: dict[Path, tuple[tuple[str, ...], bool]] = {}
@@ -271,6 +303,76 @@ class KompasAttachments:
 
     def section_for_source(self, source: str) -> str:
         return self._source_properties(source).section
+
+    def supply_for_source(self, source, execution):
+        from integrations.kompas.properties import KompasModelProperties
+        from integrations.kompas.product_extras import EMBODIMENTS_MANAGER_IID
+        from pywintypes import com_error
+        from win32com.client import Dispatch
+
+        if not source or source.startswith(">"):
+            return {}
+        path = Path(source).resolve()
+        key = (path, execution)
+        if key not in self._supply:
+            self._supply[key] = {}
+            try:
+                with kapi.managed_document(self._documents, path) as (doc, _):
+                    root = self._reader.cast(doc, DOCUMENT_3D_IID).TopPart
+                    manager = self._reader.cast(root, EMBODIMENTS_MANAGER_IID)
+                    if execution >= 0 and execution != manager.CurrentEmbodimentIndex:
+                        root = Dispatch(self._reader.indexed_property(manager, "Embodiment", execution))
+                    self._supply[key] = KompasModelProperties().read_supply(doc, root)
+            except (com_error, ValueError, RuntimeError, AttributeError) as error:
+                self.warnings.append(f"Не прочитаны свойства поставки «{path.name}» · {error}")
+        return self._supply[key]
+
+    def note_for_source(self, source, occurrence, marking):
+        data = self._source_properties(source)
+        if not data.execution_notes:
+            return data.note
+        from integrations.kompas.product_extras import EMBODIMENTS_MANAGER_IID
+        from pywintypes import com_error
+
+        try:
+            index = self._reader.cast(occurrence, EMBODIMENTS_MANAGER_IID).CurrentEmbodimentIndex
+        except (com_error, AttributeError):
+            index = None
+        if isinstance(index, int) and 0 <= index < len(data.execution_notes):
+            return data.execution_notes[index][1]
+        key = marking.strip().casefold()
+        matches = [value for code, value in data.execution_notes if key and code.casefold() == key]
+        return matches[0] if len(matches) == 1 else ""
+
+    def _read_notes(self, component, path):
+        from integrations.kompas.product_extras import EMBODIMENTS_MANAGER_IID
+        from pywintypes import com_error
+        from win32com.client import Dispatch
+
+        try:
+            manager = self._reader.cast(component._dispatch, EMBODIMENTS_MANAGER_IID)
+            count = manager.EmbodimentCount
+            if count <= 1 and component.note:
+                return _SourceProperties(note=component.note)
+            current = manager.CurrentEmbodimentIndex
+            notes = []
+            for index in range(count):
+                checkpoint()
+                code = (manager.GetEmbodimentMarking(index, -1, False) or "").strip()
+                value = component.note if index == current else ""
+                if not value:
+                    try:
+                        obj = self._reader.indexed_property(manager, "Embodiment", index)
+                        value = KompasComponent(Dispatch(obj), path.parent).note
+                    except (com_error, AttributeError, ElementTree.ParseError) as error:
+                        self.warnings.append(f"Не прочитано примечание «{path.name}», исполнение {index}: {error}")
+                notes.append((code, value))
+            if count <= 1:
+                return _SourceProperties(note=notes[0][1] if notes else component.note)
+            return _SourceProperties(execution_notes=tuple(notes))
+        except (com_error, AttributeError, ElementTree.ParseError) as error:
+            self.warnings.append(f"Не удалось прочитать примечания «{path.name}»: {error}")
+            return _SourceProperties()
 
     def manufacturing_for_source(self, source: str) -> tuple[str, str]:
         data = self._source_properties(source)
@@ -300,6 +402,7 @@ class KompasAttachments:
             return _SourceProperties()
         document = self._reader._find_open_document(self._documents, path)
         opened_here = document is None
+        data = _SourceProperties()
         try:
             if opened_here:
                 document = kapi.open_document(self._documents, path, optional=True)
@@ -307,27 +410,29 @@ class KompasAttachments:
                 return _SourceProperties()
             root = self._reader.cast(document, DOCUMENT_3D_IID).TopPart
             component = KompasComponent(root, path.parent)
+            data = self._read_notes(component, path)
             section = _section_name(component._properties.find("./property[@id='SPCSection']"))
             manager = self._reader.cast(document, PRODUCT_DATA_IID)
             links = self._complete_links(self._document_links(manager, path.parent), document, path.parent)
+            data = replace(data, section=section, links=links)
             if path.suffix.casefold() == ".m3d":
                 try:
                     info = KompasManufacturingStore().read_model(document, root)
                 except (com_error, AttributeError):
-                    return _SourceProperties(section, links)
-                return _SourceProperties(section, links, info.manufacturing_method, info.first_feature)
+                    return data
+                return replace(data, manufacturing_method=info.manufacturing_method, first_operation=info.first_feature)
             if path.suffix.casefold() == ".a3d":
                 try:
                     if len(_list_from_document(document)) <= 1:
-                        return _SourceProperties(section, links, extras=tuple(read_product_extras(document, path.parent)))
+                        return replace(data, extras=tuple(read_product_extras(document, path.parent)))
                     self.warnings.append(
                         f"Для ручных позиций «{path.name}» отсканируйте подсборку отдельно, выбрав исполнение."
                     )
                 except (com_error, AttributeError) as error:
                     self.warnings.append(f"Не удалось прочитать ручные позиции «{path.name}»: {error}")
-            return _SourceProperties(section, links)
+            return data
         except com_error:
-            return _SourceProperties()
+            return data
         finally:
             if opened_here and document is not None:
                 kapi.close_document(document)
@@ -486,7 +591,8 @@ class KompasAssemblyReader:
                     attachments.warnings.append(f"Не удалось прочитать ручные позиции сборки: {error}")
                 links = tuple(link for link in attachments.for_assembly() if Path(link) != path)
                 return AssemblyScan(rows, links, component.marking, tuple(attachments.warnings),
-                                    attachments.drawings_with_specification, component.missing_children)
+                                    attachments.drawings_with_specification, component.missing_children, component.name,
+                                    component.section, component.note, component.execution)
 
     _find_open_document = staticmethod(kapi.find_open_document)
     indexed_property = staticmethod(kapi.indexed_property)

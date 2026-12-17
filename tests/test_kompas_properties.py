@@ -36,6 +36,20 @@ class ModelPropertiesTests(unittest.TestCase):
                 self.store._apply(self.document, self.root, self.path, stale, self.original, self.scope)
         self.document.Save.assert_not_called()
 
+    def test_execution_mismatch_blocks_writing(self):
+        manager = Mock(CurrentEmbodimentIndex=0, EmbodimentCount=2)
+        manager.GetEmbodimentMarking.return_value = "P1-01"
+        with patch.object(self.store._reader, "cast", return_value=manager):
+            with self.assertRaisesRegex(ValueError, "другое исполнение"):
+                self.store._execution(self.root, 1, "P1-01")
+            manager.SetCurrentEmbodiment.assert_not_called()
+
+    def test_legacy_execution_is_resolved_by_designation(self):
+        manager = Mock(CurrentEmbodimentIndex=1, EmbodimentCount=2)
+        manager.GetEmbodimentMarking.side_effect = ["P1", "P1-01"]
+        with patch.object(self.store._reader, "cast", return_value=manager):
+            self.assertEqual(self.store._execution(self.root, -1, "P1-01"), 1)
+
     def test_reverts_modified_fields_if_a_write_fails(self):
         desired = ModelProperties("P2", "Другое имя", "Детали", "Текст")
         self.write.side_effect = [None, RuntimeError("write failed"), None, None]

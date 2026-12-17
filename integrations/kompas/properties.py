@@ -1,5 +1,6 @@
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from core.models import SUPPLY_FIELDS
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -8,7 +9,7 @@ from integrations.kompas.assembly import (
     DOCUMENT_3D_IID,
     PROPERTY_KEEPER_IID,
     KompasAssemblyReader,
-    KompasComponent,
+    KompasComponent, _dispatch_items,
 )
 
 
@@ -27,6 +28,9 @@ class ModelProperties:
     name: str
     section: str
     note: str
+    product_code: str = ""
+    supply_document: str = ""
+    supplier: str = ""
 
 
 class KompasModelProperties:
@@ -35,15 +39,46 @@ class KompasModelProperties:
     def __init__(self):
         self._reader = KompasAssemblyReader()
 
+    def _execution(self, root, index, marking):
+        from integrations.kompas.product_extras import EMBODIMENTS_MANAGER_IID
+
+        manager = self._reader.cast(root, EMBODIMENTS_MANAGER_IID)
+        current = manager.CurrentEmbodimentIndex
+        count = manager.EmbodimentCount
+        if index < 0:
+            if count == 1:
+                index = current
+            else:
+                matches = [i for i in range(count) if marking.strip() and
+                           (manager.GetEmbodimentMarking(i, -1, False) or "").strip().casefold()
+                           == marking.strip().casefold()]
+                if len(matches) != 1:
+                    raise ValueError("Не удалось определить исполнение. Повторите сканирование.")
+                index = matches[0]
+        if not 0 <= index < count:
+            raise ValueError("Исполнение отсутствует в файле. Повторите сканирование.")
+        if current != index:
+            code = manager.GetEmbodimentMarking(index, -1, False) or str(index)
+            raise ValueError(f"В файле активно другое исполнение. Выберите «{code}» в КОМПАСе и откройте свойства снова.")
+        return index
+
+    def read_selected(self, path, index, marking):
+        with self._open_model(path, read_only=True) as (document, root):
+            index = self._execution(root, index, marking)
+            values = self.read_supply(document, root)
+            return replace(self._read(root, path), **values), index
+
     def read(self, path: Path) -> ModelProperties:
         with self._open_model(path, read_only=True) as (_, root):
             return self._read(root, path)
 
-    def save(self, path: Path, original: ModelProperties, desired: ModelProperties, *, scope) -> bool:
+    def save(self, path: Path, original: ModelProperties, desired: ModelProperties, *, scope, execution=None) -> bool:
         path = scope.require(path)
         with self._open_model(path, read_only=False) as (document, root):
             scope.require_open_document(document, path)
-            return self._apply(document, root, path, original, desired, scope)
+            if execution is not None:
+                self._execution(root, execution, original.marking)
+            return self._apply(document, root, path, original, desired, scope, edit_supply=execution is not None)
 
     @contextmanager
     def _open_model(self, path: Path, *, read_only: bool):
@@ -62,33 +97,49 @@ class KompasModelProperties:
         return ModelProperties(model.marking, model.name, model.section, model.note)
 
     def _apply(self, document, root, path: Path, original: ModelProperties,
-               desired: ModelProperties, scope) -> bool:
-        if self._read(root, path) != original:
+               desired: ModelProperties, scope, *, edit_supply=False) -> bool:
+        current = self._read(root, path)
+        custom = None
+        if edit_supply:
+            custom = SupplyProperties(self, document, root)
+            current = replace(current, **custom.values())
+        if current != original:
             raise RuntimeError("Свойства модели уже изменились. Откройте окно заново.")
         changes = [
             (property_id, getattr(original, key), getattr(desired, key))
             for key, property_id in self.PROPERTY_IDS
             if getattr(original, key) != getattr(desired, key)
         ]
-        if not changes:
+        supply_changes = {}
+        if custom and desired.section.strip().casefold() == "прочие изделия":
+            supply_changes = {key: getattr(desired, key) for key in SUPPLY_FIELDS
+                              if key not in custom.props or getattr(original, key) != getattr(desired, key)}
+        if not changes and not supply_changes:
             return False
         if document.ReadOnly:
             raise PermissionError(f"Файл «{path.name}» открыт только для чтения.")
         if document.Changed:
             raise RuntimeError(f"Сначала сохраните открытый документ «{path.name}» в КОМПАС‑3D.")
 
-        write = self._writer(document, root)
+        write = self._writer(document, root) if changes else None
         attempted = []
         try:
             for property_id, old, new in changes:
                 attempted.append((property_id, old))
                 write(property_id, new)
-            if self._read(root, path) != desired:
+            for key, value in supply_changes.items():
+                custom.write(key, value, getattr(original, key))
+            actual = self._read(root, path)
+            if custom:
+                actual = replace(actual, **custom.values())
+            if actual != desired:
                 raise RuntimeError("КОМПАС‑3D не применил введённые значения.")
             if scope.save_document(document, path) is False or document.Changed:
                 raise RuntimeError(f"КОМПАС‑3D не сохранил «{path.name}».")
         except Exception as error:
             try:
+                if custom:
+                    custom.rollback()
                 for property_id, old in reversed(attempted):
                     write(property_id, old)
             except Exception as rollback_error:
@@ -141,3 +192,94 @@ class KompasModelProperties:
             section, "property", id="sectionNumb", value=str(SPECIFICATION_SECTIONS[value]), type="int"
         )
         return ElementTree.tostring(section, encoding="unicode")
+
+
+    def read_supply(self, document, root):
+        return SupplyProperties(self, document, root).values()
+
+    @staticmethod
+    def _manager_call(manager, name, document, *args):
+        from pythoncom import DISPATCH_METHOD
+
+        dispid = manager.GetIDsOfNames(0, name)
+        return manager.Invoke(dispid, 0, DISPATCH_METHOD, True, document._oleobj_, *args)
+
+    @staticmethod
+    def _set_method(keeper, prop, value):
+        from pythoncom import DISPATCH_METHOD
+
+        dispatch = keeper._oleobj_
+        dispid = dispatch.GetIDsOfNames(0, "SetPropertyValue")
+        return dispatch.Invoke(dispid, 0, DISPATCH_METHOD, True, prop._oleobj_, value, True)
+
+    @staticmethod
+    def _get_method(keeper, prop) -> str:
+        if prop is None:
+            return ""
+
+        from pythoncom import DISPATCH_METHOD, VT_BOOL, VT_BYREF, VT_VARIANT
+        from win32com.client import VARIANT
+
+        value = VARIANT(VT_BYREF | VT_VARIANT, None)
+        from_source = VARIANT(VT_BYREF | VT_BOOL, False)
+        dispatch = keeper._oleobj_
+        dispid = dispatch.GetIDsOfNames(0, "GetPropertyValue")
+        found = dispatch.Invoke(dispid, 0, DISPATCH_METHOD, True, prop._oleobj_, value, True, from_source)
+        return str(value.value).strip() if found and value.value is not None else ""
+
+
+class SupplyProperties:
+    def __init__(self, store, document, root):
+        from win32com.client import Dispatch
+
+        self.store = store
+        self.document = document
+        self.manager = store._reader.cast(document.Application, PROPERTY_MANAGER_IID)._oleobj_
+        self.keeper = store._reader.cast(root, PROPERTY_KEEPER_IID)
+        self.props = {}
+        self.undo = []
+        names = {label.casefold(): key for key, label in SUPPLY_FIELDS.items()}
+        for raw in _dispatch_items(self.call("GetProperties")):
+            prop = Dispatch(raw)
+            key = names.get(" ".join((prop.Name or "").split()).casefold())
+            if key:
+                if key in self.props:
+                    raise ValueError(f"В файле несколько свойств «{SUPPLY_FIELDS[key]}».")
+                self.props[key] = prop
+
+    def call(self, method, *args):
+        return self.store._manager_call(self.manager, method, self.document, *args)
+
+    def values(self):
+        return {key: self.store._get_method(self.keeper, self.props.get(key)) for key in SUPPLY_FIELDS}
+
+    def write(self, key, value, previous):
+        from pythoncom import Empty
+        from win32com.client import Dispatch
+
+        prop = self.props.get(key)
+        label = SUPPLY_FIELDS[key]
+        if prop is None:
+            raw = self.call("AddProperty", Empty)
+            if raw is None:
+                raise RuntimeError(f"Не удалось добавить свойство «{label}».")
+            prop = Dispatch(raw)
+            self.undo.append((prop, None))
+            prop.Name = label
+            prop.DataType = 3  # ksPropertyString
+            if not prop.Update():
+                raise RuntimeError(f"Не удалось создать свойство «{label}».")
+            self.props[key] = prop
+            if not value:
+                return
+        else:
+            self.undo.append((prop, previous))
+        if not self.store._set_method(self.keeper, prop, value):
+            raise RuntimeError(f"Не удалось записать свойство «{label}».")
+
+    def rollback(self):
+        for prop, previous in reversed(self.undo):
+            restored = (self.call("RemoveProperty", prop._oleobj_) if previous is None
+                        else self.store._set_method(self.keeper, prop, previous))
+            if not restored:
+                raise RuntimeError("Не удалось восстановить свойства поставки.")

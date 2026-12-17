@@ -3,6 +3,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 import customtkinter as ctk
 from integrations.excel.specification import LengthReport
 from services.write_scope import ProjectWriteScope
+from services.materials import MaterialsReport
 from services.specification import DetailsReport, PurchaseReport, SpecificationRow
 from ui.opening import _open_files
 
@@ -11,7 +12,7 @@ class ReportPage(ctk.CTkFrame):
     NUMBER_COLUMNS = {"quantity": float, "mass": float, "length_mm": float, "length_m": float,
                       "price": float, "cost": float}
 
-    def __init__(self, parent, assembly: str, rows, total_quantity: int, *, totals=None, source=None):
+    def __init__(self, parent, assembly: str, rows, total_quantity: int | float | None, *, totals=None, source=None):
         super().__init__(parent)
         self._assembly = assembly
         self._source = source
@@ -46,20 +47,30 @@ class ReportPage(ctk.CTkFrame):
             item = self._table.insert("", "end", values=values)
             self._file_paths[item] = paths
 
-        summary = (
-            f"Позиций: {len(rows)}  ·  Общее количество: {total_quantity}"
-            if rows else self.EMPTY_MESSAGE
-        )
+        summary = f"Позиций: {len(rows)}" if rows else self.EMPTY_MESSAGE
+        if rows and total_quantity is not None:
+            summary += f"  ·  Общее количество: {total_quantity}"
         footer = ctk.CTkFrame(self, fg_color="transparent")
+        self._footer = footer
         footer.grid(row=2, column=0, columnspan=2, sticky="ew", padx=16, pady=(8, 12))
         ctk.CTkLabel(footer, text=summary, anchor="w", wraplength=280).pack(
             side="left", fill="x", expand=True
         )
         ctk.CTkButton(footer, text="Экспорт в Excel", command=self._export_excel).pack(side="right")
         if "note" in self._columns:
-            ctk.CTkButton(footer, text="Изменить примечание", command=self._edit_note).pack(
+            ctk.CTkButton(footer, text="Примечание для экспорта", command=self._edit_note).pack(
                 side="right", padx=(0, 8)
             )
+
+    def enable_edit(self, rows, edit):
+        def selected():
+            item = next(iter(self._table.selection()), "")
+            if not item:
+                messagebox.showinfo("Свойства файла", "Выберите позицию ведомости.", parent=self)
+                return
+            edit(rows[self._table.index(item)].sources)
+
+        ctk.CTkButton(self._footer, text="Свойства файла", command=selected).pack(side="right", padx=(0, 8))
 
     def _open_row(self, event):
         item = self._table.identify_row(event.y)
@@ -108,9 +119,10 @@ class ReportPage(ctk.CTkFrame):
                 from integrations.excel.purchase import build_purchase
                 entries = []
                 for item, row in zip(self._file_paths, self._report.rows):
-                    owners = self._report.gost.get((row.marking, row.name, row.note))
+                    owners = self._report.gost.get(row.key)
                     if owners:
-                        entries.append((row.name, row.marking, self._table.set(item, "note"), owners))
+                        entries.append((row.name, row.marking, self._table.set(item, "note"), owners,
+                                        row.product_code, row.supply_document, row.supplier))
                 build_purchase(workbook, entries, self._marking)
             else:
                 self._build_list(workbook, Font, get_column_letter)
@@ -139,7 +151,8 @@ class ReportPage(ctk.CTkFrame):
                     sheet.cell(index, position, str(value)).data_type = "s"
         sheet.auto_filter.ref = sheet.dimensions
         total_row = sheet.max_row + 1
-        sheet.cell(total_row, 1, "Итого")
+        if self._totals:
+            sheet.cell(total_row, 1, "Итого")
         for column, value in self._totals.items():
             if value is not None:
                 sheet.cell(total_row, self._columns.index(column) + 1, value)
@@ -152,11 +165,13 @@ class PurchaseReportPage(ReportPage):
     REPORT_TITLE = "Ведомость покупных изделий"
     SHEET_TITLE = "Ведомость покупных"
     EMPTY_MESSAGE = "В сборке нет позиций из разделов «Прочие изделия» и «Стандартные изделия»."
-    COLUMNS = (("name", "Наименование", 350), ("quantity", "Количество", 105),
-               ("note", "Примечание", 250))
+    COLUMNS = (("name", "Наименование", 220), ("quantity", "Количество", 105),
+               ("product_code", "Код продукции", 130),
+               ("supply_document", "Обозначение документа на поставку", 265),
+               ("supplier", "Поставщик", 165), ("note", "Примечание", 165))
 
     def __init__(self, parent, assembly: str, report: PurchaseReport, *, source=None, marking=""):
-        rows = [((row.name, row.quantity, row.note), row.file_paths) for row in report.rows]
+        rows = [((row.name, row.quantity, row.product_code, row.supply_document, row.supplier, row.note), row.file_paths) for row in report.rows]
         super().__init__(parent, assembly, rows, report.total_quantity, source=source)
         self._report = report
         self._marking = marking
@@ -166,33 +181,33 @@ class PurchaseReportPage(ReportPage):
 
 
 class DetailsReportPage(ReportPage):
-    REPORT_TITLE = "Ведомость деталей"
+    REPORT_TITLE = "Детали и производство"
     SHEET_TITLE = REPORT_TITLE
     EMPTY_MESSAGE = "В сборке нет позиций из раздела «Детали»."
     COLUMNS = (("marking", "Обозначение", 150), ("name", "Наименование", 220),
                ("quantity", "Количество", 105), ("material", "Материал", 210),
-               ("mass", "Масса, кг", 105), ("note", "Примечание", 165))
+               ("mass", "Масса, кг", 105), ("method", "Способ изготовления", 175),
+               ("note", "Примечание", 165))
 
     def __init__(self, parent, assembly: str, report: DetailsReport, *, source=None):
         rows = [((row.marking, row.name, row.quantity, row.material,
-                  row.mass_kg if row.mass_kg is not None else "", row.note), row.file_paths)
+                  row.mass_kg if row.mass_kg is not None else "", row.manufacturing_method, row.note), row.file_paths)
                 for row in report.rows]
         super().__init__(parent, assembly, rows, report.total_quantity, source=source)
 
 
-class ProductionReportPage(ReportPage):
-    REPORT_TITLE = SHEET_TITLE = "Ведомость производства"
-    EMPTY_MESSAGE = "В исходных данных нет позиций для изготовления."
-    COLUMNS = (
-        ("marking", "Обозначение", 155), ("name", "Наименование", 260),
-        ("quantity", "Количество", 100), ("material", "Материал", 170),
-        ("method", "Способ изготовления", 170), ("note", "Примечание", 155),
-    )
+class MaterialsReportPage(ReportPage):
+    REPORT_TITLE = SHEET_TITLE = "Ведомость материалов"
+    EMPTY_MESSAGE = "В сборке нет позиций из раздела «Материалы»."
+    COLUMNS = (("marking", "Обозначение", 155), ("name", "Наименование", 235),
+               ("material", "Материал", 200), ("quantity", "Количество", 115),
+               ("unit", "Ед. изм.", 105), ("note", "Примечание", 230))
 
-    def __init__(self, parent, source: Path, report: DetailsReport):
-        rows = [((row.marking, row.name, row.quantity, row.material, row.manufacturing_method, row.note),
-                 row.file_paths) for row in report.rows]
-        super().__init__(parent, source.name, rows, report.total_quantity, source=source)
+    def __init__(self, parent, source: Path, report: MaterialsReport):
+        rows = [((row.marking, row.name, row.material,
+                  format(row.quantity.normalize(), "f") if row.quantity is not None else "",
+                  row.unit or "Не указана", row.note), row.file_paths) for row in report.rows]
+        super().__init__(parent, source.name, rows, None, totals={}, source=source)
 
 
 class LengthReportPage(ReportPage):
@@ -227,24 +242,66 @@ class LengthReportPage(ReportPage):
 
 
 class ReportsWindow(ctk.CTkToplevel):
-    def __init__(self, parent, source: Path, rows: list[SpecificationRow], *, marking=""):
+    def __init__(self, parent, source: Path, rows: list[SpecificationRow], *, marking="", edit=None):
         super().__init__(parent)
         self.title("Ведомости")
         self.geometry("1140x540")
         self.minsize(850, 360)
         self.transient(parent)
-        tabs = ctk.CTkTabview(self)
+        self._source = source
+        self._edit = edit
+        self._tabs = None
+        self.refresh(rows, marking)
+
+    def refresh(self, rows, marking):
+        active = self._tabs.get() if self._tabs else "Покупные"
+        gost = self._purchase._gost.get() if self._tabs else False
+        if self._tabs:
+            self._tabs.destroy()
+        tabs = self._tabs = ctk.CTkTabview(self)
         tabs.pack(fill="both", expand=True, padx=12, pady=12)
+        source = self._source
         model_path = "" if source.suffix.casefold() == ".xlsx" else str(source)
-        input_path = source
-        PurchaseReportPage(
-            tabs.add("Покупные"), source.name, PurchaseReport(rows, model_path), source=input_path, marking=marking,
-        ).pack(fill="both", expand=True)
+        purchase = PurchaseReport(rows, model_path)
         details = DetailsReport(rows, model_path)
-        DetailsReportPage(
-            tabs.add("Детали"), source.name, details, source=input_path
-        ).pack(fill="both", expand=True)
-        ProductionReportPage(tabs.add("Производство"), source, details).pack(fill="both", expand=True)
-        LengthReportPage(
-            tabs.add("Длины"), source, LengthReport(rows)
-        ).pack(fill="both", expand=True)
+        materials = MaterialsReport(rows, model_path)
+        self._purchase = PurchaseReportPage(tabs.add("Покупные"), source.name, purchase,
+                                            source=source, marking=marking)
+        self._purchase._gost.set(gost)
+        pages = (
+            (self._purchase, purchase),
+            (DetailsReportPage(tabs.add("Детали и производство"), source.name, details, source=source), details),
+            (MaterialsReportPage(tabs.add("Материалы"), source, materials), materials),
+        )
+        for page, data in pages:
+            page.pack(fill="both", expand=True)
+            if self._edit:
+                page.enable_edit(data.rows, self._edit_sources)
+        LengthReportPage(tabs.add("Длины"), source, LengthReport(rows)).pack(fill="both", expand=True)
+        tabs.set(active)
+
+    def _edit_sources(self, rows):
+        options = {(Path(r.file_path), r.execution, r.marking): r for r in rows
+                   if r.file_path and not r.is_body and Path(r.file_path).suffix.lower() in {".m3d", ".a3d"}}
+        if not options:
+            messagebox.showinfo("Свойства файла", "У позиции нет отдельного файла модели.", parent=self)
+            return
+        if len(options) == 1:
+            self._edit(next(iter(options.values())), self)
+            return
+        dialog = ctk.CTkToplevel(self)
+        dialog.title("Выберите файл для изменения")
+        dialog.transient(self)
+        labels = [f"{path} · {code} · {index if index >= 0 else 'текущее'}" for path, index, code in options]
+        choice = ctk.CTkComboBox(dialog, values=labels, width=660, state="readonly")
+        choice.set(labels[0])
+        choice.pack(padx=16, pady=16)
+
+        def open_selected():
+            row = list(options.values())[labels.index(choice.get())]
+            dialog.destroy()
+            self._edit(row, self)
+
+        ctk.CTkButton(dialog, text="Открыть", command=open_selected).pack(pady=(0, 16))
+        dialog.wait_visibility()
+        dialog.grab_set()

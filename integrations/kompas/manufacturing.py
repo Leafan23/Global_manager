@@ -141,33 +141,3 @@ class KompasManufacturingStore(KompasModelProperties):
             if _normalized(prop.Name or "") == _normalized(MANUFACTURING_PROPERTY):
                 return prop
         return None
-
-    @staticmethod
-    def _manager_call(manager, name, document, *args):
-        from pythoncom import DISPATCH_METHOD
-
-        dispid = manager.GetIDsOfNames(0, name)
-        return manager.Invoke(dispid, 0, DISPATCH_METHOD, True, document._oleobj_, *args)
-
-    @staticmethod
-    def _set_method(keeper, prop, value):
-        from pythoncom import DISPATCH_METHOD
-
-        dispatch = keeper._oleobj_
-        dispid = dispatch.GetIDsOfNames(0, "SetPropertyValue")
-        return dispatch.Invoke(dispid, 0, DISPATCH_METHOD, True, prop._oleobj_, value, True)
-
-    @staticmethod
-    def _get_method(keeper, prop) -> str:
-        if prop is None:
-            return ""
-
-        from pythoncom import DISPATCH_METHOD, VT_BOOL, VT_BYREF, VT_VARIANT
-        from win32com.client import VARIANT
-
-        value = VARIANT(VT_BYREF | VT_VARIANT, None)
-        from_source = VARIANT(VT_BYREF | VT_BOOL, False)
-        dispatch = keeper._oleobj_
-        dispid = dispatch.GetIDsOfNames(0, "GetPropertyValue")
-        found = dispatch.Invoke(dispid, 0, DISPATCH_METHOD, True, prop._oleobj_, value, True, from_source)
-        return str(value.value).strip() if found and value.value is not None else ""

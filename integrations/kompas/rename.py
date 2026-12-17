@@ -43,6 +43,27 @@ class KompasFileRenamer:
             documents = application.Documents
             return self._rename(documents, assembly, source, target, related, scope)
 
+    def redirect(self, owner, old, target, scope):
+        owner, target = scope.require(owner), scope.require(target)
+        if not target.is_file() or target == owner or target.name.casefold() != old.name.casefold():
+            raise ValueError("Недопустимая замена ссылки.")
+        with kapi.connected_application() as app:
+            with kapi.managed_document(app.Documents, owner, read_only=False) as (doc, opened):
+                scope.require_open_document(doc, owner)
+                if not opened or doc.ReadOnly or doc.Changed:
+                    raise RuntimeError("Закройте документ перед заменой ссылки.")
+                links = self._matching_links(doc, owner, old)
+                if not links:
+                    raise ValueError("Исходная ссылка не найдена.")
+                ext = self._reader.cast(doc, DOCUMENT_LINKS_IID)
+                for link in links:
+                    if not ext.ReplaceExternalFilesNames(False, link, str(target)):
+                        raise RuntimeError("Не удалось заменить ссылку.")
+                if self._matching_links(doc, owner, old) or not self._matching_links(doc, owner, target):
+                    raise RuntimeError("Замена ссылки не подтверждена.")
+                if scope.save_document(doc, owner) is False or doc.Changed:
+                    raise RuntimeError("Не удалось сохранить документ.")
+
     def _rename(self, documents, assembly, source, target, related, scope):
         folder = scope.root
         candidates = set()
@@ -162,6 +183,10 @@ class KompasFileRenamer:
                 shutil.rmtree(backup_dir, ignore_errors=True)
 
     def _matching_links(self, document, path: Path, target: Path) -> tuple[str, ...]:
+        return tuple(name for name in self.external_links(document, path)
+                     if (path.parent / name).resolve() == target)
+
+    def external_links(self, document, path):
         import pythoncom
 
         ext = self._reader.cast(document, DOCUMENT_LINKS_IID)._oleobj_
@@ -176,7 +201,7 @@ class KompasFileRenamer:
             raise RuntimeError(f"КОМПАС‑3D не прочитал ссылки в «{path.name}».")
         return tuple(dict.fromkeys(
             name for name in (names or ())
-            if name and ">" not in name and (path.parent / name).resolve() == target
+            if name and ">" not in name and "://" not in name
         ))
 
     @staticmethod

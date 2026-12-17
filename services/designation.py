@@ -9,7 +9,7 @@ from core.models import PURCHASE_SECTIONS
 
 
 _CODE = re.compile(r"[^.\s]+")
-_NUMBER = re.compile(r"(?:[0-9]{2}\.){0,3}[0-9]{3}")
+_NUMBER = re.compile(r"(?:[0-9]{2}\.)*[0-9]{3}")
 
 
 def _split_designation(marking: str) -> tuple[tuple[str, ...], tuple[str, ...]] | None:

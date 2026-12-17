@@ -7,10 +7,12 @@ from ui.jobs import submit
 from tkinter import filedialog, messagebox, simpledialog, ttk
 import customtkinter as ctk
 from config.settings import SettingsStore
+from integrations.kompas.properties import ModelProperties
 from integrations.kompas.manufacturing import suggest_manufacturing_method
 from services.operations import ProjectOperations, export_name, batch_sources
 from services.write_scope import ProjectWriteScope
-from core.models import AssemblyScan
+from core.models import AssemblyScan, SUPPLY_FIELDS
+from validation.naming import Naming, FORMATS
 from services.project_manager import ProjectManager
 from ui.dialogs import ExportSettingsDialog, ManufacturingRulesDialog, ModelPropertiesWindow, RenameFileDialog
 from ui.file_check_window import FileCheckWindow
@@ -113,7 +115,10 @@ class SpecificationApp(ctk.CTk):
         self._status = ctk.CTkLabel(
             self, text="Выберите сборку КОМПАС‑3D, SolidWorks или спецификацию Excel.", justify="left"
         )
-        self._status.grid(row=3, column=0, columnspan=3, sticky="ew", padx=24, pady=(8, 14))
+        self._progress = ctk.CTkProgressBar(self, height=8)
+        self._progress.grid(row=3, column=0, columnspan=3, sticky="ew", padx=24, pady=(8, 0))
+        self._progress.grid_remove()
+        self._status.grid(row=4, column=0, columnspan=3, sticky="ew", padx=24, pady=(8, 14))
         self._status.bind("<Configure>", self._wrap_status)
         self._sync_theme()
         if history_changed:
@@ -197,14 +202,17 @@ class SpecificationApp(ctk.CTk):
         scan = self._project.scan
         source = self._project.path
 
+        policy = Naming.load(self._settings, source, scan) if self._is_kompas() else None
+
         def display(results):
             FileCheckWindow(self, results, repair if self._is_kompas() else None, source=source)
             self._status.configure(text="Проверка оформления завершена.")
 
         embodiment = self._project.embodiment
 
-        def repair(window, paths, kinds):
-            if self._project.path != source or self._project.embodiment != embodiment:
+        def repair(window, paths, kinds, rename_types):
+            if (self._project.path != source or self._project.embodiment != embodiment
+                    or Naming.load(self._settings, source, self._project.scan) != policy):
                 messagebox.showinfo("Исправление ошибок", "Повторите проверку текущей сборки и исполнения.",
                                     parent=window)
                 return
@@ -214,7 +222,8 @@ class SpecificationApp(ctk.CTk):
             configured_codes = self._settings.designation_codes(source)
             default_codes = self._settings.designation_codes(None)
 
-            work = partial(self._ops.repair, source, embodiment, paths, kinds, configured_codes, default_codes)
+            work = partial(self._ops.repair, source, embodiment, paths, kinds, configured_codes, default_codes,
+                           policy, rename_types=rename_types)
 
             def completed(outcome):
                 nonlocal source
@@ -242,7 +251,8 @@ class SpecificationApp(ctk.CTk):
             self._run_job("Исправление ошибок", work, completed, on_error=failed)
 
         index = self._project.index
-        self._run_job("Проверка оформления", lambda: self._ops.verify(source, scan, index=index), display)
+        verify = partial(self._ops.verify, source, scan, index=index, policy=policy, current=embodiment is None)
+        self._run_job("Проверка оформления", verify, display, show_progress=True)
 
     def _show_reports(self):
         if self._project.scan is None or self._project.path is None:
@@ -253,7 +263,8 @@ class SpecificationApp(ctk.CTk):
             self._reports_window.lift()
             return
         self._reports_window = ReportsWindow(self, self._project.path, self._project.scan.rows,
-                                             marking=self._project.scan.marking)
+                                             marking=self._project.scan.marking,
+                                             edit=self._edit_model if self._is_kompas() else None)
 
     def _show_inventory(self):
         if self._background_active:
@@ -580,47 +591,79 @@ class SpecificationApp(ctk.CTk):
         ctk.CTkLabel(panel, text="Обозначения", font=ctk.CTkFont(weight="bold")).grid(
             row=0, columnspan=2, sticky="w", padx=12, pady=(10, 4),
         )
-        defaults = self._project.detected_codes or self._settings.designation_codes(None) or ("", "")
-        current = self._settings.designation_codes(source) or defaults
-        entries = []
-        for row, (label, value) in enumerate(zip(("Код компании", "Код проекта"), current), 1):
-            ctk.CTkLabel(panel, text=label).grid(row=row, column=0, sticky="w", padx=12, pady=4)
-            entry = ctk.CTkEntry(panel, width=160)
-            entry.insert(0, value)
-            entry.grid(row=row, column=1, sticky="ew", padx=(0, 12), pady=4)
-            entries.append(entry)
-        status = ctk.CTkLabel(panel, text="Можно указать только код проекта. Для числовой схемы оставьте поля пустыми.",
-                              wraplength=310)
-        status.grid(row=3, columnspan=2, sticky="w", padx=12, pady=(2, 6))
+        profile = Naming.load(self._settings, source, self._project.scan)
+        modes = ("Свободный", "Иерархический")
+        fields = []
+        for row, (title, values) in enumerate((
+            ("Режим", modes), ("Код предприятия", None), ("Код проекта", None),
+            ("Число групп 00", None), ("Имя файла", FORMATS), ("Разделитель", None),
+        ), 1):
+            ctk.CTkLabel(panel, text=title).grid(row=row, column=0, sticky="w", padx=12, pady=3)
+            widget = (ctk.CTkOptionMenu(panel, values=list(values), width=245, command=lambda _: preview())
+                      if values else ctk.CTkEntry(panel))
+            widget.grid(row=row, column=1, sticky="ew", padx=(0, 12), pady=3)
+            widget.bind("<KeyRelease>", lambda _: preview())
+            fields.append(widget)
+        mode, company, project, depth, layout, separator = fields
+        status = ctk.CTkLabel(panel, text="", wraplength=390)
+        status.grid(row=7, columnspan=2, padx=12, pady=6)
+
+        def get_profile():
+            a, b = company.get().strip(), project.get().strip()
+            hierarchical = mode.get() == modes[1]
+            if hierarchical and not a:
+                raise ValueError("Укажите код предприятия.")
+            if hierarchical and not depth.get().isdecimal():
+                raise ValueError("Число групп должно быть целым и неотрицательным.")
+            sep = separator.get()
+            fmt = FORMATS.index(layout.get())
+            if hierarchical and any(c.isspace() or c == "." for c in a+b):
+                raise ValueError("Коды не должны содержать пробелы или точки.")
+            if any(c in '<>:"/\\|?*' or ord(c) < 32 for c in a+b+sep):
+                raise ValueError("Недопустимый символ в коде или разделителе.")
+            groups = int(depth.get()) if hierarchical else profile.groups
+            if hierarchical and groups * 3 + len(a+b) + 8 > 255:
+                raise ValueError("Обозначение длиннее допустимого имени файла Windows.")
+            return Naming(a, b, groups, hierarchical, fmt, sep)
+
+        def preview():
+            for field in (company, project, depth):
+                field.configure(state="normal" if mode.get() == modes[1] else "disabled")
+            separator.configure(state="normal" if FORMATS.index(layout.get()) >= 2 else "disabled")
+            try:
+                value = get_profile()
+                example = value.root if value.hierarchical else "ABC-123"
+                status.configure(text=value.stem(example + " СБ", "Корпус") + ".cdw")
+            except ValueError as error:
+                status.configure(text=str(error))
+
+        def load(value):
+            mode.set(modes[int(value.hierarchical)])
+            layout.set(FORMATS[value.layout])
+            for entry, text in ((company, value.company), (project, value.project),
+                                (depth, str(value.groups)), (separator, value.separator)):
+                entry.configure(state="normal")
+                entry.delete(0, "end")
+                entry.insert(0, text)
+            preview()
 
         def save():
-            company, project = (entry.get().strip() for entry in entries)
-            if company and not project:
-                status.configure(text="Укажите код проекта или оставьте оба поля пустыми.")
+            try:
+                get_profile().save(self._settings, source)
+            except ValueError as error:
+                status.configure(text=str(error))
                 return
-            if any(char.isspace() or char in '.<>:"/\\|?*' or ord(char) < 32
-                   for char in company + project):
-                status.configure(text="Используйте коды без точек, пробелов и служебных символов.")
-                return
-            self._settings.set_designation_codes(source, (company, project))
             self._save_settings()
-            status.configure(text="Коды сохранены." if project else "Сохранена числовая схема.")
+            status.configure(text="Настройки сохранены. Повторите проверку.")
 
-        def use_automatic():
+        def reset():
             self._settings.set_designation_codes(source, None)
             self._save_settings()
-            for entry, value in zip(entries, defaults):
-                entry.delete(0, "end")
-                entry.insert(0, value)
-            status.configure(text="Включено автозаполнение из обозначений.")
+            load(Naming.load(self._settings, source, self._project.scan))
 
-        ctk.CTkButton(panel, text="Сохранить коды", command=save).grid(
-            row=4, column=1, sticky="e", padx=12, pady=(0, 10),
-        )
-        if source is not None:
-            ctk.CTkButton(panel, text="Автозаполнение", command=use_automatic).grid(
-                row=4, column=0, sticky="w", padx=(12, 8), pady=(0, 10),
-            )
+        load(profile)
+        ctk.CTkButton(panel, text="Сохранить", command=save).grid(row=8, column=1, sticky="e", padx=12, pady=8)
+        ctk.CTkButton(panel, text="Сбросить", command=reset).grid(row=8, column=0, padx=12, pady=8)
 
     def _export_settings(self, parent):
         template = self._settings.templates.get("export", {})
@@ -689,7 +732,7 @@ class SpecificationApp(ctk.CTk):
                     messagebox.showerror("Пакетная печать PDF", "\n".join(errors), parent=self)
             self._run_job("Пакетная печать PDF", partial(self._ops.print_files, files), finished)
 
-    def _run_job(self, title, action, on_success=None, *, on_error=None):
+    def _run_job(self, title, action, on_success=None, *, on_error=None, show_progress=False):
         if self._background_active or self._choose.cget("state") == "disabled":
             return
         self._background_active = True
@@ -699,8 +742,27 @@ class SpecificationApp(ctk.CTk):
         for control in controls:
             control.configure(state="disabled")
         self._status.configure(text=f"{title}…")
+        if show_progress:
+            self._progress.configure(mode="indeterminate")
+            self._progress.grid()
+            self._progress.start()
+
+        def update_progress(done, total):
+            if self._stop_event is not None and self._stop_event.is_set():
+                return
+            if total:
+                if self._progress.cget("mode") != "determinate":
+                    self._progress.stop()
+                    self._progress.configure(mode="determinate")
+                self._progress.set(done / total)
+                self._status.configure(text=f"{title} · {done} из {total} файлов ({done / total:.0%})")
+            else:
+                self._status.configure(text=f"{title} · Обработано компонентов: {done}")
 
         def finish(result):
+            if show_progress:
+                self._progress.stop()
+                self._progress.grid_remove()
             self._background_active = False
             for control, state in zip(controls, states):
                 control.configure(state=state)
@@ -726,31 +788,69 @@ class SpecificationApp(ctk.CTk):
             else:
                 self._status.configure(text=f"Сохранено: {result}")
 
-        submit(self, action, finish)
+        submit(self, action, finish, progress=update_progress if show_progress else None)
 
     def _show_model_properties(self):
-        if self._project.path is None:
+        scan = self._project.scan
+        if self._project.path is None or scan is None or self._background_active:
             return
         item = next(iter(self._table.selection()), "")
         if item in self._tree.documents:
             messagebox.showinfo("Свойства файла", "Выберите трёхмерную модель.", parent=self)
             return
         row = self._tree.rows.get(item)
+        self._edit_model(row)
+
+    def _edit_model(self, row, report=None):
+        scan = self._project.scan
+        if scan is None or self._background_active:
+            return
         if row is not None and not row.file_path:
             messagebox.showinfo("Свойства файла", "У выбранного объекта нет отдельного файла.", parent=self)
+            return
+        if row is not None and not any(i.row is row for i in self._project.index.occurrences):
+            messagebox.showinfo("Свойства файла", "Файл отсутствует. Повторите сканирование.", parent=self)
             return
         path = (Path(row.file_path) if row is not None else self._project.path).resolve()
         scope = self._write_scope("Свойства файла", path)
         if scope is None:
             return
-        store = self._ops.properties()
-        try:
-            original = store.read(path)
-        except Exception as error:
-            messagebox.showerror("Свойства файла", str(error), parent=self)
-            return
+        cached = row or scan
+        name = row.property_name if row and row.property_name is not None else cached.name
+        snapshot = ModelProperties(cached.marking, name, cached.section, cached.note,
+                                   **{key: getattr(cached, key) for key in SUPPLY_FIELDS})
+        execution = cached.execution
+        if row is None and self._project.embodiment is not None:
+            execution = self._project.embodiment
+
+        def saved(original, desired, index):
+            updated, replacements = self._project.updated_properties(path, row, index, original, desired)
+            def identity(value):
+                return id(replacements.get(id(value), value))
+
+            expanded = {identity(value) for key, value in self._tree.rows.items()
+                        if self._table.item(key, "open")}
+            scroll = self._table.yview()[0]
+            keep_report = self._reports_window
+            self._reports_window = None
+            self._refresh_tree(updated)
+            if keep_report is not None and keep_report.winfo_exists():
+                self._reports_window = keep_report
+                keep_report.refresh(updated.rows, updated.marking)
+            selected = None if row else next(iter(self._table.get_children()), None)
+            for key, value in self._tree.rows.items():
+                if id(value) in expanded:
+                    self._table.item(key, open=True)
+                if row and id(value) == identity(row):
+                    selected = key
+            self._table.yview_moveto(scroll)
+            if selected:
+                self._table.selection_set(selected)
+                self._table.focus(selected)
+                self._table.see(selected)
+
         ModelPropertiesWindow(
-            self, path, store, original, lambda: self._start_scan(refresh_sources=True), scope=scope,
+            report or self, path, self._ops.properties(), snapshot, saved, scope=scope, execution=execution,
         )
 
     def _wrap_status(self, event):
@@ -922,7 +1022,7 @@ class SpecificationApp(ctk.CTk):
         read = partial(self._project.read, path, refresh_sources=refresh_sources,
                        embodiment=self._project.embodiment)
         self._run_job(f"Сканирование «{path.name}»", partial(scan_until_stopped, self._stop_event, read),
-                      self._refresh_tree)
+                      self._refresh_tree, show_progress=True)
 
     def _refresh_tree(self, result: AssemblyScan | None, *, restored=False):
         self._clear_table()

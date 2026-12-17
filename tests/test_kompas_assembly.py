@@ -3,11 +3,37 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from integrations.kompas.assembly import KompasAssemblyReader, KompasAttachments, KompasBody, KompasComponent
+from integrations.kompas.assembly import (KompasAssemblyReader, KompasAttachments, KompasBody,
+                                          KompasComponent, _SourceProperties)
 from services.specification import SpecificationBuilder, DetailsReport
 
 
 class AssemblyAttachmentTests(unittest.TestCase):
+    def test_occurrence_note_overrides_source_and_whitespace_falls_back(self):
+        attachments = Mock()
+        attachments.note_for_source.return_value = "из файла"
+        for filename in ("part.m3d", "unit.a3d"):
+            dispatch = SimpleNamespace(FileName=filename, Marking="A")
+            for value, expected in (("в сборке", "в сборке"), ("  ", "из файла")):
+                obj = KompasComponent(dispatch, Path("."), attachments)
+                xml = f'<infObject><property id="note" value="{value}"/></infObject>'
+                with patch.object(KompasAssemblyReader, "cast", return_value=SimpleNamespace(Properties=xml)):
+                    self.assertEqual(obj.note, expected)
+        self.assertEqual(attachments.note_for_source.call_count, 2)
+
+    def test_execution_notes_share_file_cache_without_mixing_values(self):
+        attachments = KompasAttachments.__new__(KompasAttachments)
+        attachments._reader = Mock()
+        attachments._path = Path("root.a3d").resolve()
+        attachments._source_cache = {}
+        data = _SourceProperties(execution_notes=(("A", "первое"), ("A-01", "второе"), ("A-02", "")))
+        with patch.dict("sys.modules", {"pywintypes": SimpleNamespace(com_error=RuntimeError)}), patch.object(attachments, "_read_source", return_value=data) as read:
+            for index, code, expected in [(1, "A-01", "второе"), (0, "A", "первое"),
+                                          (2, "A-02", ""), (-1, "A-01", "второе"), (-1, "", "")]:
+                attachments._reader.cast.return_value.CurrentEmbodimentIndex = index
+                self.assertEqual(attachments.note_for_source("part.m3d", Mock(), code), expected)
+            read.assert_called_once()
+
     def test_subassembly_keeps_own_documents_and_ignores_occurrence_links(self):
         source = Path("subassembly.a3d").resolve()
         drawing = source.with_suffix(".cdw")

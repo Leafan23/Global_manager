@@ -60,3 +60,17 @@ def _check_stamp(document) -> tuple[str, ...]:
         if not (Dispatch(text).Str or "").strip():
             issues.append(issue)
     return tuple(issues)
+
+
+def document_info(path):
+    from xml.etree import ElementTree
+    from integrations.kompas.assembly import PROPERTY_KEEPER_IID
+    from integrations.kompas.product_extras import _marking, _value
+    from integrations.kompas.rename import KompasFileRenamer
+
+    with kapi.connected_application() as app:
+        with kapi.managed_document(app.Documents, path, quiet_application=app) as (doc, _):
+            props = ElementTree.fromstring(KompasAssemblyReader.cast(doc, PROPERTY_KEEPER_IID).Properties)
+            stamp = _check_stamp(doc) if path.suffix.casefold() == ".cdw" else ()
+            links = KompasFileRenamer().external_links(doc, path)
+            return _marking(props), _value(props, "name"), stamp, links

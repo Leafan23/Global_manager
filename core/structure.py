@@ -25,7 +25,7 @@ def reference_path(value, owner):
     return PureWindowsPath(normpath(path))
 
 
-def iter_occurrences(rows, assembly_path="") -> Iterator[Occurrence]:
+def iter_occurrences(rows, assembly_path="", *, expand_other=True) -> Iterator[Occurrence]:
     """Keep local row quantities intact. Embedded rows open in their nearest owner."""
     root = reference_path(assembly_path, None) if assembly_path else None
     pending = [(row, None, root) for row in rows]
@@ -36,6 +36,8 @@ def iter_occurrences(rows, assembly_path="") -> Iterator[Occurrence]:
         opening_path = row.file_path or (parent.opening_path if parent else str(assembly_path))
         item = Occurrence(row, parent, quantity, opening_path, model)
         yield item
+        if not expand_other and row.is_other_assembly:
+            continue
         pending.extend((child, item, model or owner) for child in row.children)
 
 

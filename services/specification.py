@@ -1,5 +1,7 @@
 from core.cancellation import checkpoint
+from core.progress import report_progress
 from collections import Counter
+from decimal import Decimal
 from dataclasses import dataclass, replace
 from pathlib import PureWindowsPath
 
@@ -9,6 +11,7 @@ from core.structure import iter_occurrences
 
 class SpecificationBuilder:
     def build(self, root, extra_rows=None) -> list[SpecificationRow]:
+        self._processed = 0
         return list(self._group_children(root, extra_rows))
 
     def _group_children(self, parent, extra_rows) -> tuple[SpecificationRow, ...]:
@@ -18,19 +21,28 @@ class SpecificationBuilder:
             detail = component.detail
             is_body = component.is_body
             marking = component.marking.strip()
-            name = component.name.strip()
+            property_name = component.name.strip()
             source = component.source
-            name = name or PureWindowsPath(source).stem or "Без наименования"
+            name = property_name or PureWindowsPath(source).stem or "Без наименования"
             file_path = "" if source.startswith(">") else source
             children = () if detail else self._group_children(component, extra_rows)
             if not detail and extra_rows is not None:
                 children += extra_rows(source)
             missing = getattr(component, "missing_children", ())
+            section = component.section
+            execution = getattr(component, "execution", -1)
+            supply = getattr(component, "supply", {}) if section.strip().casefold() == "прочие изделия" else {}
+            amount, unit = 1, ""
+            if section.strip().casefold() == "материалы":
+                amount, unit = getattr(component, "material_amount", (None, ""))
             row = SpecificationRow(
-                marking, name, 1, detail, children,
-                source_key=source.casefold(), section=component.section, file_path=file_path,
+                marking, name, amount if amount is not None else 0, detail, children,
+                source_key=source.casefold(), section=section, file_path=file_path,
+                unit=unit, quantity_missing=amount is None,
+                **(supply if isinstance(supply, dict) else {}),
+                execution=execution if isinstance(execution, int) else -1,
                 missing_children=missing if isinstance(missing, tuple) else (),
-                note=component.note, is_body=is_body,
+                note=component.note, is_body=is_body, property_name=property_name,
                 material=component.material if detail else "",
                 mass_kg=component.mass_kg if detail else 0.0,
                 attached_documents=component.attached_documents,
@@ -39,8 +51,16 @@ class SpecificationBuilder:
                 first_operation=getattr(component, "first_operation", "") if detail else "",
             )
             quantities[row] += 1
+            self._processed += 1
+            report_progress(self._processed)
 
-        return tuple(replace(row, quantity=quantities[row]) for row in sorted(quantities))
+        def grouped(row):
+            quantity = row.quantity * quantities[row]
+            if isinstance(row.quantity, float):
+                quantity = float(Decimal(str(row.quantity)) * quantities[row])
+            return replace(row, quantity=quantity)
+
+        return tuple(grouped(row) for row in sorted(quantities))
 
 
 @dataclass(frozen=True)
@@ -50,6 +70,19 @@ class PurchaseReportRow:
     quantity: int | float
     note: str
     file_paths: tuple[str, ...] = ()
+    product_code: str = ""
+    supply_document: str = ""
+    supplier: str = ""
+    sources: tuple = ()
+
+    @property
+    def key(self):
+        return purchase_key(self)
+
+
+def purchase_key(row):
+    fields = (row.product_code, row.supply_document, row.supplier)
+    return (row.marking, row.name, row.note) + (fields if any(fields) else ())
 
 
 class PurchaseReport:
@@ -58,12 +91,13 @@ class PurchaseReport:
     def __init__(self, rows: list[SpecificationRow], assembly_path: str = ""):
         quantities = Counter()
         paths = {}
+        sources = {}
         self.gost = {}
-        for item in iter_occurrences(rows, assembly_path):
+        for item in iter_occurrences(rows, assembly_path, expand_other=False):
             checkpoint()
             row, quantity, path = item.row, item.quantity, item.opening_path
             if row.section.strip().casefold() in self.INCLUDED_SECTIONS:
-                key = (row.marking, row.name, row.note)
+                key = purchase_key(row)
                 if row.section.strip().casefold() == "прочие изделия":
                     parent = item.parent
                     owner = parent.row.marking if parent else ""
@@ -73,11 +107,13 @@ class PurchaseReport:
                         parent = parent.parent
                     self.gost.setdefault(key, Counter())[owner, kit] += quantity
                 quantities[key] += quantity
+                sources.setdefault(key, []).append(row)
                 if path:
                     paths.setdefault(key, set()).add(path)
 
         self.rows = [
-            PurchaseReportRow(*key[:2], quantity, key[2], tuple(sorted(paths.get(key, ()))))
+            PurchaseReportRow(*key[:2], quantity, key[2], tuple(sorted(paths.get(key, ()))),
+                              *key[3:], sources=tuple(sources[key]))
             for key, quantity in sorted(quantities.items())
         ]
         self.total_quantity = sum(quantities.values())
@@ -93,22 +129,25 @@ class DetailsReportRow:
     note: str
     file_paths: tuple[str, ...] = ()
     manufacturing_method: str = ""
+    sources: tuple = ()
 
 
 class DetailsReport:
     def __init__(self, rows: list[SpecificationRow], assembly_path: str = ""):
         quantities = Counter()
         paths = {}
+        sources = {}
         for row, quantity, path in _occurrences(rows, assembly_path):
             checkpoint()
             if row.detail and row.section.strip().casefold() == "детали":
                 key = (row.marking, row.name, row.material, row.mass_kg, row.note, row.manufacturing_method)
                 quantities[key] += quantity
+                sources.setdefault(key, []).append(row)
                 if path:
                     paths.setdefault(key, set()).add(path)
 
         self.rows = [
-            DetailsReportRow(*key[:2], quantity, *key[2:5], tuple(sorted(paths.get(key, ()))), key[5])
+            DetailsReportRow(*key[:2], quantity, *key[2:5], tuple(sorted(paths.get(key, ()))), key[5], tuple(sources[key]))
             for key, quantity in sorted(
                 quantities.items(),
                 key=lambda item: (*item[0][:3], -1 if item[0][3] is None else item[0][3], *item[0][4:]),
@@ -118,5 +157,5 @@ class DetailsReport:
 
 
 def _occurrences(rows: list[SpecificationRow], assembly_path: str):
-    for item in iter_occurrences(rows, assembly_path):
+    for item in iter_occurrences(rows, assembly_path, expand_other=False):
         yield item.row, item.quantity, item.opening_path

@@ -17,12 +17,12 @@ def build_purchase(book, entries, marking=""):
     def sort_key(entry):
         return [int(s) if s.isdigit() else s for s in re.split(r"(\d+)", entry[0].casefold())]
 
-    for name, code, note, owners in sorted(entries, key=sort_key):
+    for name, code, note, owners, *supply in sorted(entries, key=sort_key):
         label = name if code.casefold() in name.casefold() else f"{name} {code}".strip()
         for (owner, kit), quantity in sorted(owners.items()):
             row = sheet.max_row + 1
             sheet.cell(row, 1, row - 1)
-            for column, value in ((2, label), (6, owner), (11, note)):
+            for column, value in ((2, label), *enumerate(supply, 3), (6, owner), (11, note)):
                 if value:
                     cell = sheet.cell(row, column, str(value))
                     cell.data_type = "s"

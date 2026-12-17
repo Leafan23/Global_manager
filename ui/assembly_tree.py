@@ -1,8 +1,10 @@
 import re
+from decimal import Decimal
 from functools import cache
 from pathlib import Path
 
 from core.models import SpecificationRow, PURCHASE_SECTIONS
+from core.materials import amount_text
 from validation.file_check import file_exists
 from ui.tree_icons import _create_tree_icons
 
@@ -39,7 +41,7 @@ def _row_key(row):
 
 
 def _visible_children(row):
-    if not row.detail and row.section.strip().casefold() == "прочие изделия":
+    if row.is_other_assembly:
         return ()
     return row.children + row.missing_children
 
@@ -112,6 +114,7 @@ class AssemblyTree:
                 kind = "Отрезок"
             name = _display_name(row)
             section = row.section.strip().casefold()
+            display_quantity = quantity
             category = ""
             if section in PURCHASE_SECTIONS:
                 category = "Покупные"
@@ -121,6 +124,10 @@ class AssemblyTree:
                 category = "Материалы"
                 if section == "материалы":
                     kind = "Материал"
+                    amount = ("?" if row.quantity_missing else
+                              amount_text(Decimal(str(row.quantity)) * Decimal(str(parent_quantity))))
+                    display_quantity = f"{amount} {row.unit or '?'}"
+                    name = name or row.material
             elif section == "детали" or row.manufacturing_method:
                 category = "Изготовление"
             icon = {
@@ -132,13 +139,13 @@ class AssemblyTree:
                 parent, "end", text=row.marking.strip(),
                 image=self._tree_icons[icon],
                 tags=("missing",) if missing else (),
-                values=(row.position, name, row.section, kind, quantity, category,
+                values=(row.position, name, row.section, kind, display_quantity, category,
                         row.manufacturing_method, row.file_path or "—"),
             )
             self.rows[item] = row
             if missing:
                 continue
-            if row.detail:
+            if row.detail and section != "материалы":
                 details += quantity
             elif kind == "Сборка":
                 assemblies += quantity

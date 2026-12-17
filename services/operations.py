@@ -1,5 +1,7 @@
 from pathlib import Path
 from os import startfile
+from validation.engine import MARKING, ATTACH
+from validation.file_check import IssueKind
 from validation.file_check_repair import FileCheckRepair, verify_files
 from integrations.kompas.embodiments import list_embodiments
 from integrations.kompas.export import export_dxf, export_pdf
@@ -104,7 +106,10 @@ class ProjectOperations:
             DrawingFiller().fill(scope.require(path), fields, overwrite, scope=scope)
         return run_files(paths, write)
 
-    def repair(self, source, embodiment, paths, kinds, configured_codes, default_codes):
+    def repair(self, source, embodiment, paths, kinds, configured_codes, default_codes, policy=None,
+               *, rename_types=None):
+        if policy is not None:
+            return self._repair_stages(source, embodiment, paths, kinds, policy, rename_types)
         fresh = self.project.read(source, embodiment=embodiment)
         candidates = [result for result in verify_files(source, fresh) if result.path in paths]
         project_codes = configured_codes or infer_designation_codes(fresh) or default_codes
@@ -125,3 +130,44 @@ class ProjectOperations:
         except Exception as error:
             notes.append(f"Не удалось повторить проверку: {error}")
             return target, applied, notes, None, []
+
+
+    def _repair_stages(self, source, embodiment, paths, kinds, policy, rename_types):
+        total, notes = 0, []
+        current = embodiment is None
+        scan = self.project.read(source, embodiment=embodiment)
+        results = verify_files(source, scan, policy=policy, current=current)
+        stages = [{IssueKind.LOCATION}, set(ATTACH), MARKING,
+                  {IssueKind.STAMP_MARKING, IssueKind.STAMP_NAME}, {IssueKind.FILE_NAME}]
+        attempted = set()
+        while stages:
+            group = stages.pop(0)
+            selected = group.intersection(kinds)
+            candidates = [r for r in results if r.path in paths and (group != MARKING or r.path not in attempted) and
+                          (IssueKind.FILE_NAME not in group or rename_types is None
+                           or r.path.suffix.casefold() in rename_types) and
+                          any(i.automatic and i.kind in selected for i in r.issues)]
+            if not candidates:
+                continue
+            if group == MARKING:
+                # A child can become assignable only after its parent has been saved.
+                attempted.update(r.path for r in candidates)
+                stages.insert(0, MARKING)
+            source, count, errors = FileCheckRepair().apply(
+                source, scan, candidates, selected, current_embodiment=current)
+            total += count
+            notes.extend(errors)
+            if count:
+                try:
+                    scan = self.project.read(source, refresh_sources=True, embodiment=embodiment)
+                    results = verify_files(source, scan, policy=policy, current=current)
+                except Exception as error:
+                    notes.append(f"Не удалось обновить сборку · {error}")
+                    try:
+                        scan = self.project.read(source, embodiment=embodiment)
+                        results = verify_files(source, scan, policy=policy, current=current)
+                    except Exception as retry:
+                        notes.append(str(retry))
+                        return source, total, notes, None, []
+                    break
+        return source, total, notes, scan, results

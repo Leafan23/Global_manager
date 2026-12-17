@@ -30,7 +30,11 @@ def file_exists(path: Path) -> bool:
 
 
 class IssueKind(Enum):
-    FILE_NAME = "Имя файла не соответствует обозначению"
+    FILE_NAME = "Имя файла не соответствует шаблону"
+    PROJECT = "Код предприятия или проекта"
+    LEVEL = "Структура или иерархия обозначения"
+    DUPLICATE = "Повтор обозначения"
+    LOCATION = "Внешняя или потерянная ссылка"
     DRAWING_MISSING = "Не прикреплён чертёж"
     SPECIFICATION_MISSING = "Не найдена спецификация"
     STAMP_MARKING = "В основной надписи нет обозначения"
@@ -45,9 +49,11 @@ class IssueKind(Enum):
 
 
 class CheckIssue(str):
-    def __new__(cls, kind: IssueKind, message: str):
+    def __new__(cls, kind: IssueKind, message: str, automatic=None, target=None):
         issue = super().__new__(cls, message)
         issue.kind = kind
+        issue.automatic = kind.automatic if automatic is None else automatic
+        issue.target = target
         return issue
 
 
@@ -56,6 +62,12 @@ class FileCheckResult:
     path: PureWindowsPath
     designations: tuple[str, ...]
     issues: tuple[str, ...]
+
+    @property
+    def status(self):
+        if not self.issues:
+            return "pass"
+        return "warning" if all(issue.automatic for issue in self.issues) else "error"
 
     @property
     def file_type(self) -> str:
@@ -128,7 +140,7 @@ class FileCheck:
             for item in occurrences:
                 row = item.row
                 section = row.section.strip().casefold()
-                if section in PURCHASE_SECTIONS:
+                if section in PURCHASE_SECTIONS or section == "материалы":
                     continue
                 needs_drawing = section == "детали" and row.sheet_formats.strip().casefold() != "бч"
                 self._add_model(files, model, row.marking, row.attached_documents, on_sheet,

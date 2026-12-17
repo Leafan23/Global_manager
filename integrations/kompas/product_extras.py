@@ -4,6 +4,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 from core.models import SpecificationRow
+from core.materials import known_unit, parse_amount
 
 
 EMBODIMENTS_MANAGER_IID = "{C1948CE8-0933-4D75-9446-3E143928D045}"
@@ -45,14 +46,31 @@ def _quantity(value):
     return int(number) if number.is_integer() else number
 
 
-def _row(properties, key, quantity, links):
+def material_amount(properties, quantity=None, unit=""):
+    node = properties.find("./property[@id='quantity']")
+    raw = _value(properties, "quantity/value", "quantity", "count")
+    unit = unit or _value(properties, "quantity/unit", "quantity/unitName", "unit", "unitName",
+                          "measureUnit", "unitOfMeasure")
+    if node is not None:
+        unit = unit or node.get("unitName") or node.get("unit", "")
+    if not unit and raw:
+        _, unit = parse_amount(raw)
+    amount, unit = parse_amount(raw if quantity in (None, "") else quantity, unit)
+    return amount, unit or known_unit(_value(properties, "note"))
+
+
+def _row(properties, key, quantity, links, unit=""):
     section = _value(properties, "SPCSection/sectionName", "SPCSection")
     name = _value(properties, "name", "material/name", "material")
     marking = _marking(properties)
     if not name and not marking:
         return None
+    amount = _quantity(quantity)
+    if section.casefold() == "материалы":
+        amount, unit = material_amount(properties, quantity, unit)
     return SpecificationRow(
-        marking, name or "Без наименования", _quantity(quantity),
+        marking, name or "Без наименования", amount if amount is not None else 0,
+        unit=unit, quantity_missing=amount is None,
         detail=section.casefold() == "детали", source_key=key, section=section,
         note=_value(properties, "note"), material=_value(properties, "material/name", "material"),
         mass_kg=None, attached_documents=links, sheet_formats=_value(properties, "format"),
@@ -72,6 +90,23 @@ def _link_quantity(manager, product, embodiment):
         product, embodiment, "quantity",
     )
     return value if ok else None
+
+
+def _link_unit(manager, product, embodiment):
+    import pythoncom
+    from pywintypes import com_error
+
+    raw = manager._oleobj_
+    for attribute in ("unitName", "unit", "measureUnit"):
+        try:
+            value = raw.Invoke(raw.GetIDsOfNames(0, "ObjectLinkAttribute"), 0,
+                               pythoncom.DISPATCH_PROPERTYGET, True,
+                               product, embodiment, "quantity", attribute)
+        except com_error:
+            continue
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
 
 
 def read_product_extras(document, directory: str | Path) -> list[SpecificationRow]:
@@ -114,7 +149,10 @@ def read_product_extras(document, directory: str | Path) -> list[SpecificationRo
             quantity = _value(properties, "quantity", "count")
         documents = _dispatch_items(reader.indexed_property(manager, "ObjectAttachedDocuments", item))
         links = tuple(dict.fromkeys(str(Path(directory) / link) for link in documents if link and ">" not in link))
-        row = _row(properties, key, quantity, links)
+        unit = ""
+        if _value(properties, "SPCSection/sectionName", "SPCSection").casefold() == "материалы":
+            unit = _link_unit(manager, item, embodiment)
+        row = _row(properties, key, quantity, links, unit)
         if row is not None:
             rows.append(row)
     return rows

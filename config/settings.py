@@ -7,7 +7,7 @@ from stat import S_ISREG
 from tempfile import NamedTemporaryFile
 
 
-from core.models import AssemblyScan, SpecificationRow
+from core.models import AssemblyScan, SpecificationRow, SUPPLY_FIELDS
 
 RECENT_LIMIT = 10
 
@@ -33,7 +33,9 @@ class AppSettings:
         self.trees[self._designation_key(Path(path))] = {
             "embodiment": embodiment, "rows": [asdict(row) for row in scan.rows],
             "missing_children": [asdict(row) for row in scan.missing_children],
-            "attached_documents": scan.attached_documents, "marking": scan.marking,
+            "attached_documents": scan.attached_documents, "marking": scan.marking, "name": scan.name,
+            "section": scan.section, "note": scan.note, "execution": scan.execution,
+            **{k: getattr(scan, k) for k in SUPPLY_FIELDS},
             "warnings": scan.warnings, "drawings_with_specification": sorted(scan.drawings_with_specification),
         }
 
@@ -44,7 +46,9 @@ class AppSettings:
             return AssemblyScan(list(map(_restore_row, data["rows"])), tuple(data["attached_documents"]),
                                 data["marking"], tuple(data["warnings"]),
                                 frozenset(data["drawings_with_specification"]),
-                                tuple(map(_restore_row, data.get("missing_children", ())))), data["embodiment"]
+                                tuple(map(_restore_row, data.get("missing_children", ()))), data.get("name", ""),
+                                data.get("section", ""), data.get("note", ""), data.get("execution", -1),
+                                **{k: data.get(k, "") for k in SUPPLY_FIELDS}), data["embodiment"]
         except (KeyError, TypeError, ValueError, RecursionError):
             self.trees.pop(key, None)
             return None
@@ -105,10 +109,14 @@ class AppSettings:
         key = self._designation_key(path)
         if codes is None:
             stored.pop(key, None)
+            self.templates.get("validation", {}).pop(key, None)
         else:
             stored[key] = list(codes)
 
     def move_designation_codes(self, source: Path, target: Path):
+        profiles = self.templates.get("validation", {})
+        if self._designation_key(source) in profiles and source != target:
+            profiles[self._designation_key(target)] = profiles.pop(self._designation_key(source))
         codes = self.designation_codes(source)
         if codes is not None:
             self.set_designation_codes(target, codes)

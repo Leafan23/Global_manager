@@ -5,7 +5,8 @@ from dataclasses import dataclass, replace
 from math import isfinite
 from pathlib import Path
 
-from core.models import AssemblyScan, SpecificationRow
+from core.models import AssemblyScan, SpecificationRow, SUPPLY_FIELDS
+from core.materials import parse_amount
 from services.specification import _occurrences
 
 
@@ -41,18 +42,28 @@ class ExcelSpecification:
             position = _text(cell(row, "позиция"))
             if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", position) or position in positions:
                 raise ValueError(f"Строка {line}: недопустимая или повторная позиция «{position}».")
-            quantity = _number(cell(row, "к-во"), line, "К-ВО")
-            if quantity is None or quantity < 1 or not quantity.is_integer():
-                raise ValueError(f"Строка {line}: «К-ВО» должно быть положительным целым числом.")
+            section = _text(cell(row, "раздел")) or _text(cell(row, "раздел спецификации"))
+            unit = ""
+            if section.casefold() == "материалы":
+                unit = next((_text(cell(row, key)) for key in ("ед. изм.", "ед. изм", "ед.изм.", "единица измерения")
+                             if _text(cell(row, key))), "")
+                quantity, unit = parse_amount(cell(row, "к-во"), unit)
+                if quantity is None or quantity <= 0:
+                    raise ValueError(f"Строка {line}: проверьте количество и единицу измерения материала.")
+            else:
+                quantity = _number(cell(row, "к-во"), line, "К-ВО")
+                if quantity is None or quantity < 1 or not quantity.is_integer():
+                    raise ValueError(f"Строка {line}: «К-ВО» должно быть положительным целым числом.")
+                quantity = int(quantity)
             material = _text(cell(row, "material")) or _text(cell(row, "материал"))
             length = _number(cell(row, "длина"), line, "ДЛИНА")
-            section = _text(cell(row, "раздел"))
             name = _text(cell(row, "наименование")) or _text(cell(row, "имя файла"))
             filename = str(cell(row, "путь к файлу") or "").strip()
             file_path = str(directory / filename) if directory is not None and filename else filename
             positions[position] = SpecificationRow(
-                marking=_text(cell(row, "обозначение")), name=name, quantity=int(quantity),
+                marking=_text(cell(row, "обозначение")), name=name, quantity=quantity, unit=unit,
                 detail=section.casefold() != "сборочные единицы", section=section,
+                **{key: _text(cell(row, label.casefold())) for key, label in SUPPLY_FIELDS.items()},
                 material=material, note=_text(cell(row, "примечание")),
                 mass_kg=_number(cell(row, "масса единицы, кг"), line, "Масса единицы, кг"),
                 position=position, length_mm=length, is_body=length is not None and not name,

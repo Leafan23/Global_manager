@@ -1,11 +1,28 @@
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
+from core.progress import with_progress
+from core.structure import iter_occurrences
+from integrations.excel.specification import LengthReport
 
 from services.specification import DetailsReport, PurchaseReport, SpecificationBuilder, SpecificationRow
 
 
 class SpecificationTests(unittest.TestCase):
+    def test_purchased_assembly_is_a_single_report_item(self):
+        part = SpecificationRow("P", "Вал", 2, True, section="Детали", material="Сталь",
+                                length_mm=100, mass_kg=1.5, manufacturing_method="Точение")
+        bolt = SpecificationRow("", "Болт", 3, True, section="Стандартные изделия")
+        nested = SpecificationRow("A", "Узел", 4, False, (part, bolt))
+        purchased = SpecificationRow("B", "Привод", 5, False, (nested,), section=" Прочие изделия ")
+        rows = [purchased, part]
+        self.assertEqual(len(list(iter_occurrences(rows))), 5)
+        detail, = DetailsReport(rows).rows
+        self.assertEqual((detail.quantity, detail.mass_kg, detail.manufacturing_method), (2, 1.5, "Точение"))
+        purchase, = PurchaseReport(rows).rows
+        self.assertEqual((purchase.name, purchase.quantity), ("Привод", 5))
+        self.assertEqual(LengthReport(rows).total_length_mm, 200)
+
     def test_grouped_reports_keep_all_model_paths_and_parent_path_for_bodies(self):
         purchased = [
             SpecificationRow("P1", "Клапан", 1, True, section="Прочие изделия", file_path=path)
@@ -89,7 +106,9 @@ class SpecificationTests(unittest.TestCase):
         root = Mock()
         root.children.return_value = [subassembly] * 3
 
-        rows = SpecificationBuilder().build(root)
+        updates = []
+        rows = with_progress(lambda: SpecificationBuilder().build(root), updates.append)
+        self.assertEqual(updates, [(i, None) for i in range(1, 16)])
 
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0].name, rows[0].quantity, rows[0].detail),
