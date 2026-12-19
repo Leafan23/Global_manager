@@ -5,7 +5,7 @@ from integrations.excel.specification import LengthReport
 from services.write_scope import ProjectWriteScope
 from services.materials import MaterialsReport
 from services.specification import DetailsReport, PurchaseReport, SpecificationRow
-from ui.opening import _open_files
+from ui.opening import _open_files, bind_location
 
 
 class ReportPage(ctk.CTkFrame):
@@ -40,13 +40,14 @@ class ReportPage(ctk.CTkFrame):
         scroll = ttk.Scrollbar(self, orient="vertical", command=self._table.yview)
         scroll.grid(row=1, column=1, sticky="ns", padx=(0, 16))
         self._table.configure(yscrollcommand=scroll.set)
-        if "note" in self._columns:
-            self._table.bind("<Double-1>", self._open_row)
+        self._table.bind("<Double-1>", self._open_row)
 
         for values, paths in rows:
             item = self._table.insert("", "end", values=values)
             self._file_paths[item] = paths
 
+        bind_location(self._table, lambda item: self._file_paths.get(item) or (self._source,),
+                      self._context)
         summary = f"Позиций: {len(rows)}" if rows else self.EMPTY_MESSAGE
         if rows and total_quantity is not None:
             summary += f"  ·  Общее количество: {total_quantity}"
@@ -62,6 +63,10 @@ class ReportPage(ctk.CTkFrame):
                 side="right", padx=(0, 8)
             )
 
+    def _context(self, menu, item):
+        if hasattr(self, "_edit_selected"):
+            menu.add_command(label="Свойства файла", command=self._edit_selected)
+
     def enable_edit(self, rows, edit):
         def selected():
             item = next(iter(self._table.selection()), "")
@@ -70,12 +75,13 @@ class ReportPage(ctk.CTkFrame):
                 return
             edit(rows[self._table.index(item)].sources)
 
+        self._edit_selected = selected
         ctk.CTkButton(self._footer, text="Свойства файла", command=selected).pack(side="right", padx=(0, 8))
 
     def _open_row(self, event):
         item = self._table.identify_row(event.y)
-        if item:
-            _open_files(self, self._file_paths[item], self._source)
+        if item and self._file_paths.get(item):
+            _open_files(self, self._file_paths[item][:1], self._source)
 
     def _edit_note(self):
         item = next(iter(self._table.selection()), "")
@@ -166,18 +172,36 @@ class PurchaseReportPage(ReportPage):
     SHEET_TITLE = "Ведомость покупных"
     EMPTY_MESSAGE = "В сборке нет позиций из разделов «Прочие изделия» и «Стандартные изделия»."
     COLUMNS = (("name", "Наименование", 220), ("quantity", "Количество", 105),
+               ("mass", "Масса ед., кг", 110), ("usage", "Применяемость", 180),
                ("product_code", "Код продукции", 130),
                ("supply_document", "Обозначение документа на поставку", 265),
                ("supplier", "Поставщик", 165), ("note", "Примечание", 165))
 
     def __init__(self, parent, assembly: str, report: PurchaseReport, *, source=None, marking=""):
-        rows = [((row.name, row.quantity, row.product_code, row.supply_document, row.supplier, row.note), row.file_paths) for row in report.rows]
+        rows = []
+        for row in report.rows:
+            masses = {r.mass_kg for r in row.sources}
+            mass = next(iter(masses)) if len(masses) == 1 else ""
+            usage = ", ".join(code or Path(path).stem for (code, path), count in row.owners)
+            rows.append(((row.name, row.quantity, mass if mass is not None else "", usage,
+                          row.product_code, row.supply_document, row.supplier, row.note), row.file_paths))
         super().__init__(parent, assembly, rows, report.total_quantity, source=source)
         self._report = report
         self._marking = marking
         self._gost = ctk.BooleanVar(master=self, value=False)
         ctk.CTkCheckBox(self, text="Столбцы по ГОСТ Р 2.106–2019 (без стандартных изделий)",
                         variable=self._gost).grid(row=3, column=0, columnspan=2, sticky="w", padx=16, pady=(0, 10))
+
+
+    def _context(self, menu, item):
+        from tkinter import Menu
+        super()._context(menu, item)
+        owners = Menu(menu, tearoff=False)
+        for (code, path), count in self._report.rows[self._table.index(item)].owners:
+            owners.add_command(label=f"{code or Path(path).stem} — {count} шт.",
+                               command=lambda p=path: _open_files(self, (p,), self._source),
+                               state="normal" if path else "disabled")
+        menu.add_cascade(label="Применяемость", menu=owners)
 
 
 class DetailsReportPage(ReportPage):
@@ -223,7 +247,7 @@ class LengthReportPage(ReportPage):
         rows = [
             ((row.material, row.quantity, row.length_mm, row.length_m,
               row.price_per_metre if row.price_per_metre is not None else "",
-              round(row.cost, 2) if row.cost is not None else ""), ())
+              round(row.cost, 2) if row.cost is not None else ""), row.file_paths)
             for row in report.rows
         ]
         totals = {
@@ -262,7 +286,7 @@ class ReportsWindow(ctk.CTkToplevel):
         tabs.pack(fill="both", expand=True, padx=12, pady=12)
         source = self._source
         model_path = "" if source.suffix.casefold() == ".xlsx" else str(source)
-        purchase = PurchaseReport(rows, model_path)
+        purchase = PurchaseReport(rows, model_path, marking)
         details = DetailsReport(rows, model_path)
         materials = MaterialsReport(rows, model_path)
         self._purchase = PurchaseReportPage(tabs.add("Покупные"), source.name, purchase,

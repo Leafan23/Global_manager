@@ -16,7 +16,7 @@ from validation.naming import Naming, FORMATS
 from services.project_manager import ProjectManager
 from ui.dialogs import ExportSettingsDialog, ManufacturingRulesDialog, ModelPropertiesWindow, RenameFileDialog
 from ui.file_check_window import FileCheckWindow
-from ui.opening import OpenSourceDialog, _open_files
+from ui.opening import bind_location, OpenSourceDialog, _open_files
 from ui.reports import ReportsWindow
 from ui.assembly_tree import AssemblyTree
 
@@ -111,6 +111,7 @@ class SpecificationApp(ctk.CTk):
 
         self._create_actions_panel()
         self._table.bind("<Double-1>", self._open_tree_row)
+        bind_location(self._table, self._tree_paths)
 
         self._status = ctk.CTkLabel(
             self, text="Выберите сборку КОМПАС‑3D, SolidWorks или спецификацию Excel.", justify="left"
@@ -176,6 +177,16 @@ class SpecificationApp(ctk.CTk):
             ctk.CTkButton(panel, text=label, height=32, command=command).pack(
                 fill="x", padx=12, pady=(0, 6)
             )
+
+    def _tree_paths(self, item):
+        while item:
+            if item in self._tree.documents:
+                return (self._tree.documents[item],)
+            row = self._tree.rows.get(item)
+            if row and row.file_path:
+                return (row.file_path,)
+            item = self._table.parent(item)
+        return (self._project.path,) if self._project.path else ()
 
     def _open_tree_row(self, event):
         item = self._table.identify_row(event.y)
@@ -251,7 +262,7 @@ class SpecificationApp(ctk.CTk):
             self._run_job("Исправление ошибок", work, completed, on_error=failed)
 
         index = self._project.index
-        verify = partial(self._ops.verify, source, scan, index=index, policy=policy, current=embodiment is None)
+        verify = partial(self._ops.verify, source, scan, index=index, policy=policy, current=embodiment in (None, 0))
         self._run_job("Проверка оформления", verify, display, show_progress=True)
 
     def _show_reports(self):
@@ -812,7 +823,7 @@ class SpecificationApp(ctk.CTk):
             messagebox.showinfo("Свойства файла", "Файл отсутствует. Повторите сканирование.", parent=self)
             return
         path = (Path(row.file_path) if row is not None else self._project.path).resolve()
-        scope = self._write_scope("Свойства файла", path)
+        scope = ProjectWriteScope.from_assembly(path)
         if scope is None:
             return
         cached = row or scan

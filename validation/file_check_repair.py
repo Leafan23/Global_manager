@@ -6,9 +6,10 @@ from core.progress import report_progress
 from validation.engine import validate, MARKING
 
 from validation.file_check import CheckIssue, FileCheck, IssueKind, file_exists
-from integrations.kompas.drawing_check import check_drawing
+from integrations.kompas.drawing_check import check_drawing, detach_link, enable_marking_link, replace_view_source
 from integrations.kompas.drawing_fill import DrawingFiller
 from integrations.kompas.properties import KompasModelProperties
+from integrations.kompas.occurrence_links import restore_occurrence
 from integrations.kompas.rename import KompasFileRenamer
 from services.designation import ModelDesignationAssigner
 from services.inventory import attach_suggested_document, check_inventory
@@ -22,7 +23,10 @@ _STAMP = {IssueKind.STAMP_MARKING: 2, IssueKind.STAMP_NAME: 1}
 def verify_files(source, scan, *, index=None, policy=None, current=True):
     if policy is not None:
         return validate(source, scan, policy, index, current)
-    results = FileCheck().run(str(source), scan, exists=lambda path: file_exists(Path(path)), index=index)
+    from validation.engine import filtered_scan
+    if scan.execution > 0:
+        return []
+    results = FileCheck().run(str(source), filtered_scan(scan), exists=lambda path: file_exists(Path(path)))
     for index, result in enumerate(results):
         report_progress(index, len(results))
         if result.path.suffix.casefold() == ".cdw":
@@ -69,7 +73,27 @@ class FileCheckRepair:
                 scope.require(path)
                 if not path.is_file():
                     raise FileNotFoundError(f"Файл «{path.name}» отсутствует.")
-                if kind in MARKING:
+                if kind in (IssueKind.OCCURRENCE_LINK, IssueKind.OCCURRENCE_STALE):
+                    restore_occurrence(issue.target, path, scope, enable=kind == IssueKind.OCCURRENCE_LINK)
+                elif kind == IssueKind.VIEW_SOURCE:
+                    replace_view_source(path, owners.get(path, set()), issue.target, scope)
+                elif kind == IssueKind.MARKING_LINK:
+                    enable_marking_link(path, owners.get(path, set()), scope)
+                elif kind == IssueKind.DETACH:
+                    detach_link(path, issue.target, scope)
+                elif kind == IssueKind.FROM_FILE:
+                    before, after = issue.target
+                    if path.suffix.lower() in {".cdw", ".spw"}:
+                        fields = {n: v for n, v, old in zip((2, 1), after, before) if v != old}
+                        DrawingFiller().fill_missing_titles(path, fields, scope=scope, overwrite=True)
+                    else:
+                        store = KompasModelProperties()
+                        model, execution = store.read_selected(path, 0, before[0])
+                        if (model.marking.strip(), model.name.strip()) != before:
+                            raise ValueError("Свойства вхождения отличаются от файла.")
+                        store.save(path, model, replace(model, marking=after[0], name=after[1]),
+                                   scope=scope, execution=execution)
+                elif kind in MARKING:
                     if path in changed or not current_embodiment:
                         continue
                     if any(i.kind in MARKING and i.automatic and i.kind not in kinds for i in result.issues):
@@ -82,7 +106,8 @@ class FileCheckRepair:
                         continue
                     changed.add(path)
                 elif kind == IssueKind.LOCATION:
-                    renamer.redirect(path, *issue.target, scope)
+                    old, target, *prefix = issue.target
+                    renamer.redirect(path, old, target, scope, *prefix)
                 elif kind in _ATTACH:
                     suggestion = issue.target or suggestions.get((path, _ATTACH[kind]))
                     if suggestion is None or len(suggestion.candidates) != 1:

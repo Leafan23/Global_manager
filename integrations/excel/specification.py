@@ -129,6 +129,7 @@ class LengthReportRow:
     quantity: int
     length_mm: float
     price_per_metre: float | None
+    file_paths: tuple[str, ...] = ()
 
     @property
     def length_m(self) -> float:
@@ -142,8 +143,11 @@ class LengthReportRow:
 class LengthReport:
     def __init__(self, rows: list[SpecificationRow]):
         groups = defaultdict(list)
-        for row, quantity, _ in _occurrences(rows, ""):
+        paths = defaultdict(set)
+        for row, quantity, path in _occurrences(rows, ""):
             if row.length_mm is not None:
+                if path:
+                    paths[row.material].add(path)
                 groups[row.material].append((quantity, row.length_mm, row.price_per_metre))
 
         self.rows = []
@@ -152,7 +156,7 @@ class LengthReport:
             price = next(iter(prices)) if len(prices) == 1 else None
             self.rows.append(LengthReportRow(
                 material, sum(quantity for quantity, _, _ in cuts),
-                sum(quantity * length for quantity, length, _ in cuts), price,
+                sum(quantity * length for quantity, length, _ in cuts), price, tuple(sorted(paths[material])),
             ))
         self.total_quantity = sum(row.quantity for row in self.rows)
         self.total_length_mm = sum(row.length_mm for row in self.rows)

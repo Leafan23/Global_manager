@@ -19,6 +19,10 @@ FILE_TYPES = {
 }
 
 
+def is_document_link(link):
+    return bool(link) and PureWindowsPath(link).suffix.casefold() not in {".a3d", ".m3d"}
+
+
 def file_exists(path: Path) -> bool:
     try:
         return S_ISREG(path.stat().st_mode)
@@ -30,22 +34,28 @@ def file_exists(path: Path) -> bool:
 
 
 class IssueKind(Enum):
+    FROM_FILE = "Имя файла не соответствует обозначению"
+    DETACH = "Лишний прикреплённый документ"
     FILE_NAME = "Имя файла не соответствует шаблону"
     PROJECT = "Код предприятия или проекта"
-    LEVEL = "Структура или иерархия обозначения"
+    LEVEL = "Обозначение не соответствует документу, в состав которого входит"
     DUPLICATE = "Повтор обозначения"
     LOCATION = "Внешняя или потерянная ссылка"
     DRAWING_MISSING = "Не прикреплён чертёж"
     SPECIFICATION_MISSING = "Не найдена спецификация"
     STAMP_MARKING = "В основной надписи нет обозначения"
     STAMP_NAME = "В основной надписи нет наименования"
+    MARKING_LINK = "Обозначение чертежа не связано с моделью"
+    VIEW_SOURCE = "Первый ассоциативный вид ссылается на другую модель"
+    OCCURRENCE_LINK = "Обозначение вхождения не связано с исходной моделью"
+    OCCURRENCE_STALE = "Обозначение вхождения устарело"
+    OCCURRENCE_READ = "Не удалось проверить обозначение вхождения"
     MODEL_MARKING = "Не заполнено обозначение модели"
     DRAWING_READ = "Не удалось проверить основную надпись"
-    BROKEN_LINK = "Прикреплённый файл отсутствует"
 
     @property
     def automatic(self):
-        return self not in {IssueKind.DRAWING_READ, IssueKind.BROKEN_LINK}
+        return self is not IssueKind.DRAWING_READ
 
 
 class CheckIssue(str):
@@ -82,7 +92,6 @@ class _FileEntry:
     is_model: bool = False
     needs_detail_drawing: bool = False
     has_specification_on_drawing: bool = False
-    broken_links: set[PureWindowsPath] = field(default_factory=set)
 
 
 def _check_file_name(path: PureWindowsPath, entry: _FileEntry) -> tuple[str, ...]:
@@ -107,9 +116,9 @@ def _check_required_documents(path: PureWindowsPath, entry: _FileEntry) -> tuple
     needs_drawing = is_assembly or entry.needs_detail_drawing
     issues = []
     if needs_drawing and ".cdw" not in entry.linked_extensions:
-        issues.append(CheckIssue(IssueKind.DRAWING_MISSING, "Не прикреплён чертёж (.cdw)."))
+        issues.append(CheckIssue(IssueKind.DRAWING_MISSING, "Нет прикрепленного документа (чертёж)."))
     if is_assembly and ".spw" not in entry.linked_extensions and not entry.has_specification_on_drawing:
-        issues.append(CheckIssue(IssueKind.SPECIFICATION_MISSING, "Не найдена спецификация (.spw или на чертеже)."))
+        issues.append(CheckIssue(IssueKind.SPECIFICATION_MISSING, "Нет прикрепленного документа (спецификация)."))
     return tuple(issues)
 
 
@@ -117,15 +126,8 @@ def _ordered_designations(entry: _FileEntry) -> tuple[str, ...]:
     return tuple(sorted(entry.designations, key=lambda value: (value.casefold(), value)))
 
 
-def _check_broken_links(path: PureWindowsPath, entry: _FileEntry) -> tuple[str, ...]:
-    return tuple(
-        CheckIssue(IssueKind.BROKEN_LINK, f"Прикреплённый файл отсутствует: {link}")
-        for link in sorted(entry.broken_links)
-    )
-
-
 class FileCheck:
-    RULES = (_check_file_name, _check_required_documents, _check_broken_links)
+    RULES = (_check_file_name, _check_required_documents)
 
     def run(self, assembly_path: str, scan: AssemblyScan, *, exists=None,
             index: ProjectIndex | None = None) -> list[FileCheckResult]:
@@ -162,14 +164,12 @@ class FileCheck:
         marking = marking.strip()
         if model is not None and exists is not None and not exists(model):
             return
-        broken = set()
         linked = set()
         for link in links:
-            if not link:
+            if not is_document_link(link):
                 continue
             path = reference_path(link, model)
             if exists is not None and not exists(path):
-                broken.add(path)
                 continue
             linked.add(path)
             files.setdefault(path, _FileEntry()).designations.add(marking)
@@ -180,4 +180,3 @@ class FileCheck:
             entry.needs_detail_drawing |= needs_detail_drawing
             entry.linked_extensions.update(link.suffix.casefold() for link in linked)
             entry.has_specification_on_drawing |= bool(linked & on_sheet)
-            entry.broken_links.update(broken)

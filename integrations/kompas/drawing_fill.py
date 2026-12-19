@@ -43,7 +43,7 @@ class DrawingFiller:
 
         self._edit(path, edit, scope)
 
-    def fill_missing_titles(self, path: Path, values: dict[int, str], *, scope):
+    def fill_missing_titles(self, path: Path, values: dict[int, str], *, scope, overwrite=False):
         from win32com.client import Dispatch
 
         def edit(_, document):
@@ -54,7 +54,7 @@ class DrawingFiller:
                 for number, value in values.items():
                     text = Dispatch(indexed(stamp, "Text", number))
                     original = text.Str or ""
-                    if not original.strip():
+                    if not original.strip() or overwrite:
                         changes.append((text, original))
                         text.Str = value
                 if changes:

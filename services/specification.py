@@ -44,7 +44,7 @@ class SpecificationBuilder:
                 missing_children=missing if isinstance(missing, tuple) else (),
                 note=component.note, is_body=is_body, property_name=property_name,
                 material=component.material if detail else "",
-                mass_kg=component.mass_kg if detail else 0.0,
+                mass_kg=component.mass_kg if detail or section.strip().casefold() in PURCHASE_SECTIONS else 0.0,
                 attached_documents=component.attached_documents,
                 sheet_formats=component.sheet_formats,
                 manufacturing_method=getattr(component, "manufacturing_method", "") if detail else "",
@@ -75,6 +75,8 @@ class PurchaseReportRow:
     supplier: str = ""
     sources: tuple = ()
 
+    owners: tuple = ()
+
     @property
     def key(self):
         return purchase_key(self)
@@ -88,16 +90,21 @@ def purchase_key(row):
 class PurchaseReport:
     INCLUDED_SECTIONS = PURCHASE_SECTIONS
 
-    def __init__(self, rows: list[SpecificationRow], assembly_path: str = ""):
+    def __init__(self, rows: list[SpecificationRow], assembly_path: str = "", marking=""):
         quantities = Counter()
         paths = {}
         sources = {}
         self.gost = {}
+        usage = {}
         for item in iter_occurrences(rows, assembly_path, expand_other=False):
             checkpoint()
             row, quantity, path = item.row, item.quantity, item.opening_path
             if row.section.strip().casefold() in self.INCLUDED_SECTIONS:
                 key = purchase_key(row)
+                parent = item.parent
+                owner_path = parent.opening_path if parent else assembly_path
+                owner_code = parent.row.marking if parent else marking
+                usage.setdefault(key, Counter())[owner_code, owner_path] += quantity
                 if row.section.strip().casefold() == "прочие изделия":
                     parent = item.parent
                     owner = parent.row.marking if parent else ""
@@ -113,7 +120,7 @@ class PurchaseReport:
 
         self.rows = [
             PurchaseReportRow(*key[:2], quantity, key[2], tuple(sorted(paths.get(key, ()))),
-                              *key[3:], sources=tuple(sources[key]))
+                              *key[3:], sources=tuple(sources[key]), owners=tuple(usage[key].items()))
             for key, quantity in sorted(quantities.items())
         ]
         self.total_quantity = sum(quantities.values())

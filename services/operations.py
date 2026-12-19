@@ -1,6 +1,6 @@
 from pathlib import Path
 from os import startfile
-from validation.engine import MARKING, ATTACH
+from validation.engine import MARKING, ATTACH, reverse_results
 from validation.file_check import IssueKind
 from validation.file_check_repair import FileCheckRepair, verify_files
 from integrations.kompas.embodiments import list_embodiments
@@ -134,16 +134,24 @@ class ProjectOperations:
 
     def _repair_stages(self, source, embodiment, paths, kinds, policy, rename_types):
         total, notes = 0, []
-        current = embodiment is None
+        current = embodiment in (None, 0)
         scan = self.project.read(source, embodiment=embodiment)
         results = verify_files(source, scan, policy=policy, current=current)
-        stages = [{IssueKind.LOCATION}, set(ATTACH), MARKING,
-                  {IssueKind.STAMP_MARKING, IssueKind.STAMP_NAME}, {IssueKind.FILE_NAME}]
-        attempted = set()
+        from_file = IssueKind.FROM_FILE in kinds
+        protected = {r.path for r in results if from_file and any(
+            hasattr(i, "reverse") and i.reverse.target[1] and i.reverse.target[0][0] != i.reverse.target[1][0]
+            for i in r.issues)}
+        stages = [{IssueKind.LOCATION}, set(ATTACH), {IssueKind.DETACH}, {IssueKind.VIEW_SOURCE},
+                  {IssueKind.FROM_FILE}, MARKING,
+                  {IssueKind.OCCURRENCE_LINK, IssueKind.OCCURRENCE_STALE},
+                  {IssueKind.MARKING_LINK}, {IssueKind.STAMP_MARKING, IssueKind.STAMP_NAME},
+                  {IssueKind.FILE_NAME}]
+        attempted = set(protected)
         while stages:
             group = stages.pop(0)
             selected = group.intersection(kinds)
-            candidates = [r for r in results if r.path in paths and (group != MARKING or r.path not in attempted) and
+            view = reverse_results(results) if from_file else results
+            candidates = [r for r in view if r.path in paths and (group != MARKING or r.path not in attempted) and
                           (IssueKind.FILE_NAME not in group or rename_types is None
                            or r.path.suffix.casefold() in rename_types) and
                           any(i.automatic and i.kind in selected for i in r.issues)]

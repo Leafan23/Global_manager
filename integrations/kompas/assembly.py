@@ -295,10 +295,6 @@ class KompasAttachments:
             # The occurrence's product object can carry the parent assembly's documents.
             model_path = Path(source).resolve()
             return tuple(link for link in own if Path(link).resolve() != model_path)
-        product = self._manager.FindProductObjectByGeometry(component)
-        if product is not None:
-            direct = self._links(self._manager, product, self._directory)
-            return self._complete_links((*direct, *own))
         return own
 
     def section_for_source(self, source: str) -> str:
@@ -456,18 +452,11 @@ class KompasAttachments:
     def _complete_links(self, links, document=None, directory=None):
         from pywintypes import com_error
 
-        result = list(links)
-        if document is not None:
-            try:
-                result.extend(self._document_specifications(document, directory)[0])
-            except (com_error, AttributeError) as error:
-                self.warnings.append(f"Не удалось прочитать связи спецификации «{Path(document.PathName).name}»: {error}")
-        for link in tuple(result):
+        for link in links:
             checkpoint()
-            path = Path(link)
-            if path.suffix.casefold() == ".cdw":
-                result.extend(self._read_drawing_specifications(path.resolve())[0])
-        return tuple(str(path) for path in dict.fromkeys(Path(link) for link in result))
+            if Path(link).suffix.casefold() == ".cdw":
+                self._read_drawing_specifications(Path(link).resolve())
+        return tuple(str(path) for path in dict.fromkeys(Path(link) for link in links))
 
     def _read_drawing_specifications(self, path: Path):
         from pywintypes import com_error

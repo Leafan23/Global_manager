@@ -3,6 +3,7 @@ from pathlib import Path, PureWindowsPath
 from tempfile import mkdtemp
 
 import integrations.kompas.api as kapi
+from core.project_links import project_link_name
 from integrations.kompas.assembly import DOCUMENT_LINKS_IID, KompasAssemblyReader
 from services.write_scope import ProjectWriteScope
 
@@ -43,9 +44,11 @@ class KompasFileRenamer:
             documents = application.Documents
             return self._rename(documents, assembly, source, target, related, scope)
 
-    def redirect(self, owner, old, target, scope):
+    def redirect(self, owner, old, target, scope, prefix=""):
         owner, target = scope.require(owner), scope.require(target)
-        if not target.is_file() or target == owner or target.name.casefold() != old.name.casefold():
+        expected = project_link_name(old.name, prefix)
+        if (not target.is_file() or target == owner or not expected
+                or target.name.casefold() != expected.casefold()):
             raise ValueError("Недопустимая замена ссылки.")
         with kapi.connected_application() as app:
             with kapi.managed_document(app.Documents, owner, read_only=False) as (doc, opened):

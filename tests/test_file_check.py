@@ -7,14 +7,14 @@ from services.specification import SpecificationRow
 
 
 class FileCheckTests(unittest.TestCase):
-    def test_broken_drawing_link_is_reported_on_assembly_and_does_not_count_as_document(self):
+    def test_missing_drawing_does_not_count_as_document_or_add_a_separate_link_error(self):
         assembly = PureWindowsPath(r"C:\Project\A1.a3d")
         drawing = assembly.with_suffix(".cdw")
         scan = AssemblyScan([], (str(drawing),), "A1", drawings_with_specification=frozenset({str(drawing)}))
         result, = FileCheck().run(str(assembly), scan, exists=lambda path: path == assembly)
         self.assertEqual(result.path, assembly)
         self.assertEqual({issue.kind for issue in result.issues},
-                         {IssueKind.BROKEN_LINK, IssueKind.DRAWING_MISSING, IssueKind.SPECIFICATION_MISSING})
+                         {IssueKind.DRAWING_MISSING, IssueKind.SPECIFICATION_MISSING})
 
     def test_details_without_a_drawing_are_allowed_with_bch_format(self):
         body = SpecificationRow("P1", "Деталь", 1, True, file_path=r"C:\Project\P1.m3d",

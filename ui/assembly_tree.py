@@ -6,7 +6,7 @@ from pathlib import Path
 from core.models import SpecificationRow, PURCHASE_SECTIONS
 from core.materials import amount_text
 from validation.file_check import file_exists
-from ui.tree_icons import _create_tree_icons
+from ui.tree_icons import _create_tree_icons, file_icon
 
 
 def _group(row):
@@ -95,7 +95,7 @@ class AssemblyTree:
             embedded = not missing and str(path.resolve()) in self.embedded
             kind = "Чертёж со спецификацией" if embedded else FILE_TYPES.get(path.suffix.casefold(), "Документ")
             item = self._table.insert(
-                parent, "end", image=self._tree_icons["document"],
+                parent, "end", image=self._tree_icons[file_icon(path)],
                 tags=("missing",) if missing else (),
                 values=("", path.name, "", kind, "", "", "", document),
             )
