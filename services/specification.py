@@ -16,6 +16,7 @@ class SpecificationBuilder:
 
     def _group_children(self, parent, extra_rows) -> tuple[SpecificationRow, ...]:
         quantities = Counter()
+        body_ids = {}
         for component in parent.children():
             checkpoint()
             detail = component.detail
@@ -51,6 +52,8 @@ class SpecificationBuilder:
                 first_operation=getattr(component, "first_operation", "") if detail else "",
             )
             quantities[row] += 1
+            if is_body and isinstance(getattr(component, "body_id", None), int):
+                body_ids.setdefault(row, []).append(component.body_id)
             self._processed += 1
             report_progress(self._processed)
 
@@ -58,7 +61,7 @@ class SpecificationBuilder:
             quantity = row.quantity * quantities[row]
             if isinstance(row.quantity, float):
                 quantity = float(Decimal(str(row.quantity)) * quantities[row])
-            return replace(row, quantity=quantity)
+            return replace(row, quantity=quantity, body_ids=tuple(body_ids.get(row, ())))
 
         return tuple(grouped(row) for row in sorted(quantities))
 

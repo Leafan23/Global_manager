@@ -211,6 +211,10 @@ class KompasBody(KompasComponent):
     source = ""
 
     @property
+    def body_id(self):
+        return self._dispatch.BodyId
+
+    @property
     def section(self):
         from integrations.kompas.product_extras import _value
 
@@ -282,8 +286,19 @@ class KompasAttachments:
         self.warnings: list[str] = []
 
     def for_assembly(self) -> tuple[str, ...]:
-        return self._complete_links(self._document_links(self._manager, self._directory),
-                                    self._document, self._directory)
+        return self._model_links(self._document, self._directory, self._manager)
+
+    def _model_links(self, document, directory, manager=None):
+        from pywintypes import com_error
+
+        try:
+            if manager is None:
+                manager = self._reader.cast(document, PRODUCT_DATA_IID)
+            links = self._document_links(manager, directory)
+        except (com_error, AttributeError) as error:
+            self.warnings.append(f"Не удалось прочитать прикреплённые документы · {error}")
+            links = ()
+        return self._complete_links(links, document, directory)
 
     @property
     def drawings_with_specification(self) -> frozenset[str]:
@@ -404,13 +419,13 @@ class KompasAttachments:
                 document = kapi.open_document(self._documents, path, optional=True)
             if document is None:
                 return _SourceProperties()
+            links = self._model_links(document, path.parent)
+            data = replace(data, links=links)
             root = self._reader.cast(document, DOCUMENT_3D_IID).TopPart
             component = KompasComponent(root, path.parent)
-            data = self._read_notes(component, path)
+            data = replace(self._read_notes(component, path), links=links)
             section = _section_name(component._properties.find("./property[@id='SPCSection']"))
-            manager = self._reader.cast(document, PRODUCT_DATA_IID)
-            links = self._complete_links(self._document_links(manager, path.parent), document, path.parent)
-            data = replace(data, section=section, links=links)
+            data = replace(data, section=section)
             if path.suffix.casefold() == ".m3d":
                 try:
                     info = KompasManufacturingStore().read_model(document, root)
@@ -452,11 +467,17 @@ class KompasAttachments:
     def _complete_links(self, links, document=None, directory=None):
         from pywintypes import com_error
 
+        if document is not None and directory is not None:
+            try:
+                specs, _ = self._document_specifications(document, directory)
+                links = (*links, *specs)
+            except (com_error, AttributeError, RuntimeError) as error:
+                self.warnings.append(f"Не удалось прочитать спецификации модели · {error}")
         for link in links:
             checkpoint()
             if Path(link).suffix.casefold() == ".cdw":
                 self._read_drawing_specifications(Path(link).resolve())
-        return tuple(str(path) for path in dict.fromkeys(Path(link) for link in links))
+        return tuple(str(path) for path in dict.fromkeys(Path(link).resolve() for link in links))
 
     def _read_drawing_specifications(self, path: Path):
         from pywintypes import com_error
@@ -478,13 +499,20 @@ class KompasAttachments:
         from pywintypes import com_error
         from win32com.client import Dispatch
 
-        descriptions = document.SpecificationDescriptions
+        try:
+            descriptions = document.SpecificationDescriptions
+        except (com_error, AttributeError):
+            descriptions = None
         links = []
         on_sheet = False
         for index in range(descriptions.Count if descriptions is not None else 0):
             checkpoint()
-            description = Dispatch(self._reader.indexed_property(descriptions, "Item", index))
-            filename = description.SpecificationDocumentName
+            try:
+                description = Dispatch(self._reader.indexed_property(descriptions, "Item", index))
+                filename = description.SpecificationDocumentName
+            except (com_error, AttributeError) as error:
+                self.warnings.append(f"Не удалось прочитать описание спецификации №{index + 1} · {error}")
+                continue
             if filename and Path(filename).suffix.casefold() == ".spw":
                 links.append(str(directory / filename))
             if check_sheet and description.ShowOnSheet:

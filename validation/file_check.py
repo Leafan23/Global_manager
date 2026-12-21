@@ -34,10 +34,13 @@ def file_exists(path: Path) -> bool:
 
 
 class IssueKind(Enum):
+    NAME_CONFLICT = "Имя файла занято"
     FROM_FILE = "Имя файла не соответствует обозначению"
     DETACH = "Лишний прикреплённый документ"
     FILE_NAME = "Имя файла не соответствует шаблону"
     PROJECT = "Код предприятия или проекта"
+    DRAWING_PROJECT = "Обозначение чертежа не соответствует текущему проекту"
+    SPEC_PROJECT = "Обозначение спецификации не соответствует текущему проекту"
     LEVEL = "Обозначение не соответствует документу, в состав которого входит"
     DUPLICATE = "Повтор обозначения"
     LOCATION = "Внешняя или потерянная ссылка"
@@ -55,7 +58,7 @@ class IssueKind(Enum):
 
     @property
     def automatic(self):
-        return self is not IssueKind.DRAWING_READ
+        return self not in (IssueKind.DRAWING_READ, IssueKind.NAME_CONFLICT)
 
 
 class CheckIssue(str):

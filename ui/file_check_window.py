@@ -1,3 +1,4 @@
+from threading import Event
 from tkinter import Menu, ttk
 import customtkinter as ctk
 from validation.file_check import FileCheckResult, IssueKind
@@ -7,8 +8,17 @@ from validation.engine import reverse_results
 
 
 _COLORS = {"pass": "#D5F5DC", "warning": "#FFF1B5", "error": "#FFD6D6"}
+_FILE_GROUPS = {".a3d": 0, ".m3d": 1, ".cdw": 2, ".spw": 3}
+
+
+def _result_order(result):
+    path = result.path
+    return _FILE_GROUPS.get(path.suffix.casefold(), 4), path.name.casefold(), path
 
 _ACTIONS = {
+    IssueKind.NAME_CONFLICT: "Проверить существующий файл и освободить имя",
+    IssueKind.DRAWING_PROJECT: "Перестроить чертёж по родительской модели",
+    IssueKind.SPEC_PROJECT: "Заменить код проекта в обозначении спецификации",
     IssueKind.VIEW_SOURCE: "Заменить источник первого ассоциативного вида на родительскую модель",
     IssueKind.FROM_FILE: "Изменить свойства по имени файла",
     IssueKind.DETACH: "Открепить лишний документ от чертежа или спецификации",
@@ -109,7 +119,6 @@ class FileCheckWindow(ctk.CTkToplevel):
         for tag, color in _COLORS.items():
             self._description.tag_config(tag, background=color, foreground="#202020", spacing1=3, spacing3=3)
             self._description.tag_lower(tag, "sel")
-        self._description.pack(fill="both", expand=True, padx=12, pady=(0, 12))
         self._description.bind("<Button-1>", lambda event: event.widget.focus_set())
         self._description.bind("<Control-KeyPress>", self._description_shortcut)
         self._description.bind("<Button-3>", self._description_menu)
@@ -118,9 +127,14 @@ class FileCheckWindow(ctk.CTkToplevel):
         self._copy_menu.add_command(label="Копировать всё", command=lambda: self._copy_description(whole=True))
 
         self._fix = ctk.CTkButton(panel, text="Исправить", command=lambda: self._choose_repairs(False))
-        self._fix.pack(fill="x", padx=12, pady=(0, 6))
         self._fix_all = ctk.CTkButton(panel, text="Исправить все", command=lambda: self._choose_repairs(True))
-        self._fix_all.pack(fill="x", padx=12, pady=(0, 12))
+        self.stop_event = Event()
+        self.protocol("WM_DELETE_WINDOW", self._close_window)
+        self._stop = ctk.CTkButton(panel, text="■ СТОП", fg_color="#bd2828", hover_color="#941e1e",
+                                   state="disabled", command=self._stop_repair)
+        self._fix_all.pack(side="bottom", fill="x", padx=12, pady=(0, 6))
+        self._fix.pack(side="bottom", fill="x", padx=12, pady=(0, 6))
+        self._description.pack(fill="both", expand=True, padx=12, pady=(0, 12))
         self._table.bind("<<TreeviewSelect>>", self._show_result)
         self._table.bind("<Double-1>", self._open_row)
         self.set_results(results)
@@ -133,7 +147,7 @@ class FileCheckWindow(ctk.CTkToplevel):
         self._summary.configure(text=f"Проверено файлов: {len(results)}  ·  С ошибками: {flagged}")
         self._table.delete(*self._table.get_children())
         self._results.clear()
-        for result in results:
+        for result in sorted(results, key=_result_order):
             item = self._table.insert(
                 "", "end",
                 text=result.path.name, image=self._icons[file_icon(result.path)],
@@ -212,7 +226,26 @@ class FileCheckWindow(ctk.CTkToplevel):
         dialog.wait_visibility()
         dialog.grab_set()
 
+    def _close_window(self):
+        if self._repair_running:
+            self._stop_repair()
+        else:
+            self.destroy()
+
+    def _stop_repair(self):
+        self.stop_event.set()
+        self._stop.pack_forget()
+        self._summary.configure(text="Останавливаю исправление…")
+
     def set_repair_running(self, running):
+        if running:
+            self.stop_event.clear()
+            self._stop.pack(side="bottom", before=self._fix_all, fill="x", padx=12, pady=(0, 12))
+        else:
+            self._stop.pack_forget()
+            if self.stop_event.is_set():
+                self._summary.configure(text="Исправление остановлено")
+        self._stop.configure(state="normal" if running else "disabled", text="■ СТОП")
         self._direction.configure(state="disabled" if running else "normal")
         self._repair_running = running
         self._show_result()

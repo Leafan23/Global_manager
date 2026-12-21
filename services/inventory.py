@@ -143,7 +143,7 @@ def _attach_model_document(model, path, *, scope):
                 raise RuntimeError(f"Для прикрепления откройте «{model.name}» на запись и сохраните текущие изменения.")
             manager = reader.cast(document, PRODUCT_DATA_IID)
             products = _dispatch_items(reader.indexed_property(manager, "ProductObjects", KS_PRODUCT_DOCUMENT_OBJECT))
-            if len(products) > 1 and path.suffix.casefold() == ".spw":
+            if len(products) > 1:
                 # The assembly's own document object includes its model among its links.
                 products = [item for item in products if any(
                     name and ">" not in name and _reference(name, model.parent) == model

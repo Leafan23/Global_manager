@@ -70,6 +70,21 @@ class TreeTests(unittest.TestCase):
             self.assertEqual(list(tree.documents.values()), ["A.cdw"])
             self.assertEqual(tree._insert_rows("", [unit], 1, lambda path: False), (0, 0))
 
+    def test_model_links_hidden_but_missing_components_red(self):
+        missing = SpecificationRow("", "Узел", 1, False, file_path="Сборка.a3d")
+        parent = SpecificationRow("", "Модель", 1, False, missing_children=(missing,),
+                                  attached_documents=("Сборка.a3d", "Вал.M3D", "Модель.cdw"))
+        table = Mock()
+        table.insert.side_effect = iter(range(8))
+        table.get_children.return_value = ()
+        with patch("ui.assembly_tree._create_tree_icons", return_value=dict.fromkeys(["assembly", "document"])):
+            tree = AssemblyTree(table)
+            tree.reset(False)
+            tree._insert_rows("", [parent], 1, lambda path: path.suffix == ".cdw")
+        self.assertEqual(tree.documents, {1: "Модель.cdw"})
+        self.assertEqual(tree.rows[2], missing)
+        self.assertEqual(table.insert.call_args.kwargs["tags"], ("missing",))
+
     def test_sort_by_marking_or_display_name(self):
         rows = tuple(SpecificationRow(code, name, 1, True) for code, name in (
             ("Д10", "А"), ("", "Вал 10"), ("Д2", "Я"), ("  ", "вал 2"), ("Д2", "Б"),

@@ -47,7 +47,8 @@ def bind_location(table, paths, extend=None):
         item = table.identify_row(event.y)
         if not item:
             return
-        table.selection_set(item)
+        if item not in table.selection():
+            table.selection_set(item)
         files = paths(item)
         menu = Menu(table, tearoff=False)
 

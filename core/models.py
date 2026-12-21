@@ -40,6 +40,7 @@ class SpecificationRow:
     product_code: str = ""
     supply_document: str = ""
     supplier: str = ""
+    body_ids: tuple[int, ...] = field(default=(), compare=False)
 
     @property
     def is_other_assembly(self) -> bool:

@@ -64,8 +64,19 @@ class ReportPage(ctk.CTkFrame):
             )
 
     def _context(self, menu, item):
+        if hasattr(self, "_assign_selected"):
+            menu.add_command(label="Назначить материал…", command=self._assign_selected)
         if hasattr(self, "_edit_selected"):
             menu.add_command(label="Свойства файла", command=self._edit_selected)
+
+    def enable_material(self, rows, assign):
+        def selected():
+            sources = [source for item in self._table.selection()
+                       for source in rows[self._table.index(item)].sources]
+            assign(sources, self.winfo_toplevel())
+        self._assign_selected = selected
+        ctk.CTkButton(self, text="Назначить материал…", command=selected).grid(
+            row=0, column=0, sticky="e", padx=12, pady=6)
 
     def enable_edit(self, rows, edit):
         def selected():
@@ -266,7 +277,7 @@ class LengthReportPage(ReportPage):
 
 
 class ReportsWindow(ctk.CTkToplevel):
-    def __init__(self, parent, source: Path, rows: list[SpecificationRow], *, marking="", edit=None):
+    def __init__(self, parent, source: Path, rows: list[SpecificationRow], *, marking="", edit=None, assign=None):
         super().__init__(parent)
         self.title("Ведомости")
         self.geometry("1140x540")
@@ -274,6 +285,7 @@ class ReportsWindow(ctk.CTkToplevel):
         self.transient(parent)
         self._source = source
         self._edit = edit
+        self._assign = assign
         self._tabs = None
         self.refresh(rows, marking)
 
@@ -301,6 +313,8 @@ class ReportsWindow(ctk.CTkToplevel):
             page.pack(fill="both", expand=True)
             if self._edit:
                 page.enable_edit(data.rows, self._edit_sources)
+            if self._assign:
+                page.enable_material(data.rows, self._assign)
         LengthReportPage(tabs.add("Длины"), source, LengthReport(rows)).pack(fill="both", expand=True)
         tabs.set(active)
 

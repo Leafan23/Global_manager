@@ -20,9 +20,9 @@ _ATTACH = {IssueKind.DRAWING_MISSING: ".cdw", IssueKind.SPECIFICATION_MISSING: "
 _STAMP = {IssueKind.STAMP_MARKING: 2, IssueKind.STAMP_NAME: 1}
 
 
-def verify_files(source, scan, *, index=None, policy=None, current=True):
+def verify_files(source, scan, *, index=None, policy=None, current=True, rebuilt=None):
     if policy is not None:
-        return validate(source, scan, policy, index, current)
+        return validate(source, scan, policy, index, current, rebuilt=set() if rebuilt is None else rebuilt)
     from validation.engine import filtered_scan
     if scan.execution > 0:
         return []
@@ -40,7 +40,8 @@ def verify_files(source, scan, *, index=None, policy=None, current=True):
 
 
 class FileCheckRepair:
-    def apply(self, assembly, scan, results, kinds, *, current_embodiment=True, project_codes=None):
+    def apply(self, assembly, scan, results, kinds, *, current_embodiment=True, project_codes=None,
+              stop_event=None):
         scope = ProjectWriteScope.from_assembly(assembly)
         assembly = scope.require(assembly)
         root = scope.root
@@ -65,6 +66,8 @@ class FileCheckRepair:
         related = set(owners).union(*owners.values())
         changed = set()
         for result, issue in sorted(tasks, key=lambda task: task[1].kind == IssueKind.FILE_NAME):
+            if stop_event is not None and stop_event.is_set():
+                break
             kind = issue.kind
             if kind == IssueKind.MODEL_MARKING and not issue.target:
                 continue
@@ -79,6 +82,11 @@ class FileCheckRepair:
                     replace_view_source(path, owners.get(path, set()), issue.target, scope)
                 elif kind == IssueKind.MARKING_LINK:
                     enable_marking_link(path, owners.get(path, set()), scope)
+                elif kind == IssueKind.DRAWING_PROJECT:
+                    enable_marking_link(path, owners.get(path, set()), scope, rebuild_for=issue.target)
+                elif kind == IssueKind.SPEC_PROJECT:
+                    before, after = issue.target
+                    DrawingFiller().change_specification_marking(path, before, after, scope=scope)
                 elif kind == IssueKind.DETACH:
                     detach_link(path, issue.target, scope)
                 elif kind == IssueKind.FROM_FILE:

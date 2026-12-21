@@ -18,17 +18,18 @@ from ui.dialogs import ExportSettingsDialog, ManufacturingRulesDialog, ModelProp
 from ui.file_check_window import FileCheckWindow
 from ui.opening import bind_location, OpenSourceDialog, _open_files
 from ui.reports import ReportsWindow
+from ui.material_library import LibraryWindow, FILTER
+from integrations.kompas.material_assignment import standard_library, targets, assign_material
 from ui.assembly_tree import AssemblyTree
 
 
 class SpecificationApp(ctk.CTk):
     def __init__(self):
-        super().__init__()
+        super().__init__(fg_color="#191919")
         self.title("Спецификация изделия")
         self.geometry("1480x620")
         self.minsize(1000, 400)
         self._reports_window: ReportsWindow | None = None
-        self._theme = None
         self._background_active = False
         self._settings_store = SettingsStore()
         self._settings = self._settings_store.load()
@@ -45,7 +46,7 @@ class SpecificationApp(ctk.CTk):
             row=0, column=2, sticky="e", padx=24, pady=(20, 12)
         )
 
-        controls = ctk.CTkFrame(self)
+        controls = ctk.CTkFrame(self, fg_color="#242424")
         controls.grid(row=1, column=0, columnspan=3, sticky="ew", padx=24, pady=(0, 12))
         controls.columnconfigure(1, weight=1)
         self._choose = ctk.CTkButton(controls, text="Выбрать файл", command=self._choose_file)
@@ -59,7 +60,7 @@ class SpecificationApp(ctk.CTk):
         )
         self._scan.grid(row=0, column=3, padx=12)
         self._stop_event = None
-        self._stop_button = ctk.CTkButton(controls, text="■ Стоп", width=82, fg_color="#bd2828",
+        self._stop_button = ctk.CTkButton(controls, text="■ СТОП", width=82, fg_color="#bd2828",
                                           hover_color="#941e1e", command=self._stop_scan)
         self._stop_button.grid(row=0, column=4, padx=(0, 12))
         self._stop_button.grid_remove()
@@ -70,14 +71,13 @@ class SpecificationApp(ctk.CTk):
 
         table_frame = ctk.CTkFrame(self)
         table_frame.grid(row=2, column=1, sticky="nsew", padx=(24, 12))
-        self._recent = ctk.CTkScrollableFrame(self, width=210, label_text="Недавние источники")
+        self._recent = ctk.CTkScrollableFrame(self, width=210, label_text="Недавние источники", fg_color="#212121")
         if self._settings.options.get("show_recent", True):
             self._recent.grid(row=2, column=0, sticky="ns", padx=(24, 0))
         self._fill_recent()
         table_frame.columnconfigure(0, weight=1)
         table_frame.rowconfigure(0, weight=1)
-        style = ttk.Style(self)
-        style.configure("Specification.Treeview", rowheight=27, font=("Segoe UI", 10))
+        self._configure_theme()
         self._table = ttk.Treeview(
             table_frame, columns=("position", "name", "section", "kind", "quantity", "category", "method", "path"),
             displaycolumns=("name", "section", "kind", "quantity", "category", "method", "path"),
@@ -111,7 +111,7 @@ class SpecificationApp(ctk.CTk):
 
         self._create_actions_panel()
         self._table.bind("<Double-1>", self._open_tree_row)
-        bind_location(self._table, self._tree_paths)
+        bind_location(self._table, self._tree_paths, self._material_menu)
 
         self._status = ctk.CTkLabel(
             self, text="Выберите сборку КОМПАС‑3D, SolidWorks или спецификацию Excel.", justify="left"
@@ -121,29 +121,26 @@ class SpecificationApp(ctk.CTk):
         self._progress.grid_remove()
         self._status.grid(row=4, column=0, columnspan=3, sticky="ew", padx=24, pady=(8, 14))
         self._status.bind("<Configure>", self._wrap_status)
-        self._sync_theme()
         if history_changed:
             self._save_settings()
 
-    def _sync_theme(self):
-        theme = ctk.get_appearance_mode()
-        if theme != self._theme:
-            self._theme = theme
-            dark = theme == "Dark"
-            style = ttk.Style(self)
-            style.theme_use("clam")
-            bg, fg, header = ("#202020", "#f0f0f0", "#303030") if dark else ("#ffffff", "#202020", "#eaeaea")
-            style.configure("Specification.Treeview", background=bg, fieldbackground=bg,
-                            foreground=fg, bordercolor=header, rowheight=27, font=("Segoe UI", 10))
-            style.configure("Assembly.Specification.Treeview", rowheight=40)
-            style.configure("Specification.Treeview.Heading", background=header, foreground=fg)
-            style.map("Specification.Treeview", background=[("selected", "#236aa6")],
-                      foreground=[("selected", "#ffffff")])
-            style.map("Specification.Treeview.Heading", background=[("active", "#424242" if dark else "#dddddd")])
-        self.after(500, self._sync_theme)
+    def _configure_theme(self):
+        style = ttk.Style(self)
+        style.theme_use("clam")
+        style.configure("Specification.Treeview", background="#212121", fieldbackground="#212121",
+                        foreground="#f0f0f0", bordercolor="#404040", rowheight=27, font=("Segoe UI", 10))
+        style.configure("Assembly.Specification.Treeview", rowheight=40)
+        style.configure("Specification.Treeview.Heading", background="#303030", foreground="#f0f0f0",
+                        lightcolor="#404040", darkcolor="#404040", bordercolor="#484848")
+        style.map("Specification.Treeview", background=[("selected", "#145da0")],
+                  foreground=[("selected", "#ffffff")])
+        style.map("Specification.Treeview.Heading", background=[("active", "#424242")])
+        style.configure("TScrollbar", troughcolor="#252525", background="#585858", arrowcolor="#eeeeee",
+                        bordercolor="#303030", lightcolor="#585858", darkcolor="#585858")
+        style.map("TScrollbar", background=[("pressed", "#888888"), ("active", "#707070")])
 
     def _create_actions_panel(self):
-        panel = ctk.CTkScrollableFrame(self, width=248, label_text="Действия")
+        panel = ctk.CTkScrollableFrame(self, width=248, label_text="Действия", fg_color="#212121")
         panel.grid(row=2, column=2, sticky="ns", padx=(0, 24))
         ctk.CTkButton(panel, text="Ведомости", height=34, command=self._show_reports).pack(
             fill="x", padx=12, pady=(0, 8)
@@ -162,6 +159,8 @@ class SpecificationApp(ctk.CTk):
             state="disabled",
         )
         self._properties_button.pack(fill="x", padx=12, pady=(0, 8))
+        ctk.CTkButton(panel, text="Библиотека материалов", height=34,
+                      command=self._library).pack(fill="x", padx=12, pady=(0, 8))
         ctk.CTkLabel(panel, text="DXF, PDF и заполнение чертежей").pack()
         self._mode = ctk.CTkOptionMenu(panel, values=["Один файл", "Выбранная ветка", "Вся сборка"])
         self._mode.pack(fill="x", padx=12, pady=(0, 8))
@@ -215,9 +214,17 @@ class SpecificationApp(ctk.CTk):
 
         policy = Naming.load(self._settings, source, scan) if self._is_kompas() else None
 
-        def display(results):
+        rebuilt = set()
+
+        def display(outcome):
+            results, refreshed = outcome
+            if refreshed is not None:
+                self._refresh_tree(refreshed)
             FileCheckWindow(self, results, repair if self._is_kompas() else None, source=source)
-            self._status.configure(text="Проверка оформления завершена.")
+            message = "Проверка оформления завершена."
+            if rebuilt:
+                message += f" Перестроено и сохранено сборок: {len(rebuilt)}."
+            self._status.configure(text=message)
 
         embodiment = self._project.embodiment
 
@@ -234,7 +241,7 @@ class SpecificationApp(ctk.CTk):
             default_codes = self._settings.designation_codes(None)
 
             work = partial(self._ops.repair, source, embodiment, paths, kinds, configured_codes, default_codes,
-                           policy, rename_types=rename_types)
+                           policy, rename_types=rename_types, stop_event=window.stop_event)
 
             def completed(outcome):
                 nonlocal source
@@ -244,6 +251,20 @@ class SpecificationApp(ctk.CTk):
                     self._set_path(target)
                     self._save_settings()
                 source = self._project.path
+                if results is None:
+                    if count:
+                        self._settings.forget_tree(source)
+                        self._save_settings()
+                        self._refresh_tree(None)
+                    if window.winfo_exists():
+                        window.set_repair_running(False)
+                        if count:
+                            window.destroy()
+                    message = f"Исправление остановлено. Выполнено исправлений: {count}."
+                    if count:
+                        message += " Обновите дерево кнопкой «Сканировать»."
+                    self._status.configure(text=message)
+                    return
                 self._refresh_tree(updated)
                 visible = window.winfo_exists()
                 if visible:
@@ -262,7 +283,11 @@ class SpecificationApp(ctk.CTk):
             self._run_job("Исправление ошибок", work, completed, on_error=failed)
 
         index = self._project.index
-        verify = partial(self._ops.verify, source, scan, index=index, policy=policy, current=embodiment in (None, 0))
+        def verify():
+            results = self._ops.verify(source, scan, index=index, policy=policy,
+                                       current=embodiment in (None, 0), rebuilt=rebuilt)
+            refreshed = self._project.read(source, embodiment=embodiment) if rebuilt else None
+            return results, refreshed
         self._run_job("Проверка оформления", verify, display, show_progress=True)
 
     def _show_reports(self):
@@ -275,6 +300,7 @@ class SpecificationApp(ctk.CTk):
             return
         self._reports_window = ReportsWindow(self, self._project.path, self._project.scan.rows,
                                              marking=self._project.scan.marking,
+                                             assign=self._select_material if self._is_kompas() else None,
                                              edit=self._edit_model if self._is_kompas() else None)
 
     def _show_inventory(self):
@@ -563,6 +589,135 @@ class SpecificationApp(ctk.CTk):
         window.wait_visibility()
         window.grab_set()
 
+    def _library_path(self):
+        path = self._settings.options.get("material_library")
+        return Path(path) if path else standard_library()
+
+    def _material_menu(self, menu, item):
+        if self._is_kompas() and any(key not in self._tree.documents for key in self._table.selection()):
+            menu.add_command(label="Назначить материал…", command=lambda: self._library(strict=True))
+
+    def _library(self, strict=False):
+        if self._background_active:
+            return
+        keys = self._table.selection()
+        selected = [self._tree.rows[key] for key in keys if key in self._tree.rows]
+        root = bool(set(keys).intersection(self._table.get_children("")))
+        if self._is_kompas() and (selected or root):
+            try:
+                groups = self._material_targets(selected, root)
+            except (ValueError, OSError) as error:
+                if strict:
+                    messagebox.showwarning("Назначение материала", str(error), parent=self)
+                    return
+            else:
+                self._open_material_picker(groups, self)
+                return
+        LibraryWindow(self, self._library_path())
+
+    def _material_targets(self, rows, root=False):
+        if not self._project.index:
+            raise ValueError("Сначала отсканируйте сборку.")
+        return targets(self._project.index, rows, self._project.scan.execution, include_root=root)
+
+    def _select_material(self, rows, parent):
+        if self._background_active:
+            return
+        try:
+            groups = self._material_targets(rows)
+        except (ValueError, OSError) as error:
+            messagebox.showwarning("Назначение материала", str(error), parent=parent)
+            return
+        self._open_material_picker(groups, parent)
+
+    def _open_material_picker(self, groups, parent):
+        source, scan = self._project.path, self._project.scan
+        embodiment = self._project.embodiment
+        count = sum(map(len, groups.values()))
+
+        def assign(material):
+            if scan is not self._project.scan or source != self._project.path or self._background_active:
+                messagebox.showwarning("Материал", "Повторите выбор моделей.", parent=parent)
+                return
+            names = "\n".join(str(path.relative_to(source.resolve().parent)) for path in list(groups)[:8])
+            if len(groups) > 8:
+                names += f"\n… ещё {len(groups) - 8}"
+            if not messagebox.askyesno("Назначение материала",
+                    f"Назначить «{material.name}» ({material.density} г/см³)?\n"
+                    f"Объектов — {count}. Файлов для сохранения — {len(groups)}.\n{names}\n\n"
+                    "Изменятся все вхождения выбранных моделей. Штриховка отдельно не задаётся.",
+                    parent=parent):
+                return
+
+            def work():
+                done, errors = assign_material(source, groups, material)
+                try:
+                    updated = self._project.read(source, refresh_sources=True, embodiment=embodiment)
+                except Exception as error:
+                    errors.append(f"Повторите сканирование · {error}")
+                    updated = None
+                return done, errors, updated
+
+            def complete(result):
+                done, errors, updated = result
+                reports = self._reports_window
+                if updated:
+                    self._reports_window = None
+                else:
+                    self._settings.forget_tree(source)
+                    self._save_settings()
+                self._refresh_tree(updated)
+                if updated and reports and reports.winfo_exists():
+                    self._reports_window = reports
+                    reports.refresh(updated.rows, updated.marking)
+                text = f"Материал назначен · {done} из {count}"
+                self._status.configure(text=text)
+                if errors:
+                    messagebox.showwarning("Материал", text + "\n" + "\n".join(errors), parent=self)
+
+            self._run_job("Назначение материала", work, complete, show_progress=True)
+
+        LibraryWindow(parent, self._library_path(), assign, count)
+
+    def _library_settings(self, parent):
+        from material_library.library import Library
+        window = ctk.CTkToplevel(parent)
+        window.title("Библиотека материалов")
+        window.transient(parent)
+        custom = ctk.BooleanVar(master=window, value=bool(self._settings.options.get("material_library")))
+        auto = standard_library()
+        ctk.CTkLabel(window, text=f"Стандартная библиотека КОМПАС\n{auto or 'Путь не найден'}",
+                     wraplength=530).pack(padx=16, pady=14)
+        ctk.CTkCheckBox(window, text="Использовать другой файл", variable=custom).pack(anchor="w", padx=16)
+        entry = ctk.CTkEntry(window, width=540)
+        entry.pack(padx=16, pady=12)
+        entry.insert(0, self._settings.options.get("material_library", ""))
+
+        def browse():
+            path = filedialog.askopenfilename(parent=window, filetypes=FILTER)
+            if path:
+                custom.set(True)
+                entry.delete(0, "end")
+                entry.insert(0, path)
+
+        def save():
+            if custom.get():
+                try:
+                    path = Library.load(entry.get().strip()).path
+                except (ValueError, OSError) as error:
+                    messagebox.showwarning("Библиотека", str(error), parent=window)
+                    return
+                self._settings.options["material_library"] = str(path)
+            else:
+                self._settings.options.pop("material_library", None)
+            self._save_settings()
+            window.destroy()
+        ctk.CTkButton(window, text="Выбрать файл", command=browse).pack(side="left", padx=16, pady=12)
+        ctk.CTkButton(window, text="Принять", command=save).pack(side="right", padx=16, pady=12)
+        window.wait_visibility()
+        window.grab_set()
+        self.wait_window(window)
+
     def _show_settings(self):
         window = ctk.CTkToplevel(self)
         window.title("Настройки программы")
@@ -581,6 +736,8 @@ class SpecificationApp(ctk.CTk):
             if window.winfo_exists():
                 window.grab_set()
 
+        ctk.CTkButton(window, text="Библиотека материалов", command=lambda: edit(self._library_settings)).pack(
+            fill="x", padx=20, pady=(0, 8))
         ctk.CTkButton(window, text="Настройки экспорта", command=lambda: edit(self._export_settings)).pack(
             fill="x", padx=20, pady=(0, 8),
         )
@@ -860,8 +1017,12 @@ class SpecificationApp(ctk.CTk):
                 self._table.focus(selected)
                 self._table.see(selected)
 
+        choose_material = None
+        if row and row.detail and path.suffix.lower() == ".m3d":
+            choose_material = partial(self._select_material, [row], report or self)
         ModelPropertiesWindow(
             report or self, path, self._ops.properties(), snapshot, saved, scope=scope, execution=execution,
+            select_material=choose_material,
         )
 
     def _wrap_status(self, event):
@@ -906,10 +1067,11 @@ class SpecificationApp(ctk.CTk):
 
     def _show_rename_result(self, source, result):
         target, updated, warnings = result
+        self._settings.forget_tree(self._project.path)
         if self._project.path is not None and self._project.path.resolve() == source:
             self._settings.move_designation_codes(source, target)
             self._set_path(target)
-            self._save_settings()
+        self._save_settings()
         message = f"Файл переименован в «{target.name}». Обновлено документов: {updated}."
         if warnings:
             message += "\nНе удалось повторно открыть: " + ", ".join(warnings)
@@ -1019,7 +1181,7 @@ class SpecificationApp(ctk.CTk):
     def _stop_scan(self):
         if self._stop_event is not None:
             self._stop_event.set()
-            self._stop_button.configure(state="disabled")
+            self._stop_button.grid_remove()
             self._status.configure(text="Останавливаю сканирование…")
 
     def _start_scan(self, *, refresh_sources: bool = False):

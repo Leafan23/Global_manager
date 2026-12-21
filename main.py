@@ -4,7 +4,7 @@ from ui.main_window import SpecificationApp
 
 
 def main():
-    ctk.set_appearance_mode("system")
+    ctk.set_appearance_mode("dark")
     SpecificationApp().mainloop()
 
 

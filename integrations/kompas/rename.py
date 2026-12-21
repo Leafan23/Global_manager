@@ -1,3 +1,4 @@
+import os
 import shutil
 from pathlib import Path, PureWindowsPath
 from tempfile import mkdtemp
@@ -23,11 +24,16 @@ class KompasFileRenamer:
         ):
             raise ValueError("Введите допустимое имя файла без расширения.")
         name = f"{stem}{source.suffix}"
-        if PureWindowsPath(name).is_reserved():
+        reserved = os.path.isreserved(name) if hasattr(os.path, "isreserved") else PureWindowsPath(name).is_reserved()
+        if reserved:
             raise ValueError("Это имя зарезервировано в Windows.")
         destination = source.with_name(name)
-        if destination == source or destination.exists():
-            raise FileExistsError(f"Файл «{destination.name}» уже существует.")
+        if destination == source:
+            raise ValueError("Укажите новое имя файла.")
+        if destination.exists() or destination.is_symlink():
+            raise FileExistsError(
+                f"Невозможно переименовать «{source.name}». Файл «{destination}» уже существует. "
+                "Перезапись запрещена. Удаление возможно только вручную.")
         return destination
 
     def rename(
@@ -40,7 +46,7 @@ class KompasFileRenamer:
             raise ValueError("Файл должен находиться в папке исходной сборки или её подпапке.")
         target = scope.require(self.destination(source, stem))
 
-        with kapi.connected_application() as application:
+        with kapi.connected_application() as application, kapi.suppress_prompts(application):
             documents = application.Documents
             return self._rename(documents, assembly, source, target, related, scope)
 
@@ -71,6 +77,9 @@ class KompasFileRenamer:
         folder = scope.root
         candidates = set()
         for path in (*folder.rglob("*.a3d"), *related, assembly):
+            if ">" in str(path) or "://" in str(path):
+                continue
+            path = folder / path
             resolved = path.resolve()
             if (
                 path.suffix.casefold() in CAD_EXTENSIONS and resolved.is_relative_to(folder)

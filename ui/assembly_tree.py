@@ -5,7 +5,7 @@ from pathlib import Path
 
 from core.models import SpecificationRow, PURCHASE_SECTIONS
 from core.materials import amount_text
-from validation.file_check import file_exists
+from validation.file_check import file_exists, is_document_link
 from ui.tree_icons import _create_tree_icons, file_icon
 
 
@@ -89,7 +89,7 @@ class AssemblyTree:
 
         for document in sorted(dict.fromkeys(documents), key=lambda link: _natural(Path(link).name)):
             path = Path(document)
-            if not document or (source and path == Path(source)):
+            if not is_document_link(document) or (source and path == Path(source)):
                 continue
             missing = not exists(path)
             embedded = not missing and str(path.resolve()) in self.embedded

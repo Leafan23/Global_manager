@@ -14,6 +14,7 @@ RECENT_LIMIT = 10
 
 def _restore_row(data):
     row = SpecificationRow(**{**data, "children": tuple(map(_restore_row, data["children"])),
+                              "body_ids": tuple(data.get("body_ids", ())),
                               "missing_children": tuple(map(_restore_row, data.get("missing_children", ()))),
                               "attached_documents": tuple(data["attached_documents"])})
     if not isinstance(row.quantity, (float, int)) or not isinstance(row.section, str):
@@ -38,6 +39,9 @@ class AppSettings:
             **{k: getattr(scan, k) for k in SUPPLY_FIELDS},
             "warnings": scan.warnings, "drawings_with_specification": sorted(scan.drawings_with_specification),
         }
+
+    def forget_tree(self, path):
+        self.trees.pop(self._designation_key(Path(path)), None)
 
     def restore_tree(self, path):
         key = self._designation_key(Path(path))

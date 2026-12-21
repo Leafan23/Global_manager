@@ -116,7 +116,7 @@ class ManufacturingRulesDialog(simpledialog.Dialog):
 
 class ModelPropertiesWindow(ctk.CTkToplevel):
     def __init__(self, parent, path: Path, store: KompasModelProperties,
-                 original: ModelProperties, on_saved, *, scope, execution=-1):
+                 original: ModelProperties, on_saved, *, scope, execution=-1, select_material=None):
         super().__init__(parent)
         self.title("Свойства файла")
         self.geometry("640x510")
@@ -173,6 +173,16 @@ class ModelPropertiesWindow(ctk.CTkToplevel):
         self._status.grid(row=7, column=0, sticky="w", padx=16)
         footer = ctk.CTkFrame(self, fg_color="transparent")
         footer.grid(row=8, column=0, sticky="e", padx=16, pady=12)
+        if select_material:
+            def choose():
+                if self._saving or not self._ready:
+                    return
+                if self._values() != self._original:
+                    self._status.configure(text="Сначала примите изменения свойств или закройте окно без сохранения.")
+                    return
+                self.destroy()
+                select_material()
+            ctk.CTkButton(footer, text="Материал…", width=98, command=choose).pack(side="left", padx=(0, 8))
         self._accept = ctk.CTkButton(footer, text="Принять", state="disabled", command=self._apply)
         self._accept.pack(side="left", padx=(0, 8))
         self._cancel = ctk.CTkButton(footer, text="Закрыть", command=self._close)

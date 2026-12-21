@@ -43,6 +43,32 @@ class DrawingFiller:
 
         self._edit(path, edit, scope)
 
+    def change_specification_marking(self, path, before, after, *, scope):
+        from win32com.client import Dispatch
+
+        if path.suffix.lower() != ".spw":
+            raise ValueError("Выберите спецификацию.")
+
+        def edit(_, document):
+            indexed = KompasAssemblyReader.indexed_property
+            stamp = Dispatch(indexed(document.LayoutSheets, "Item", 0)).Stamp
+            text = Dispatch(indexed(stamp, "Text", 2))
+            original = text.Str or ""
+            if original.strip() != before.strip():
+                raise ValueError("Обозначение спецификации изменилось. Повторите проверку.")
+            try:
+                text.Str = after
+                stamp.Update()
+                if Dispatch(indexed(stamp, "Text", 2)).Str.strip() != after:
+                    raise RuntimeError("КОМПАС не подтвердил изменение обозначения спецификации.")
+                self._save(document, path, scope)
+            except Exception:
+                text.Str = original
+                stamp.Update()
+                raise
+
+        self._edit(path, edit, scope)
+
     def fill_missing_titles(self, path: Path, values: dict[int, str], *, scope, overwrite=False):
         from win32com.client import Dispatch
 

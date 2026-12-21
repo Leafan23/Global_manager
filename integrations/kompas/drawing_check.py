@@ -63,8 +63,11 @@ def _linked(marking):
 
 
 def _drawing_issues(doc, path, props, owners=()):
-    stamp = _check_stamp(doc)
     first = next(iter(_model_views(doc, path)), None)
+    return _view_issues(_check_stamp(doc), first, props, owners)
+
+
+def _view_issues(stamp, first, props, owners):
     if first is None:
         return stamp
     source, _ = first
@@ -144,7 +147,8 @@ def _verify_code(marking, code):
         raise RuntimeError("Не удалось сохранить код документа.")
 
 
-def enable_marking_link(path, owners, scope):
+def enable_marking_link(path, owners, scope, *, rebuild_for=None):
+    from integrations.kompas.product_extras import _marking
     path = scope.require(path)
     if path.suffix.lower() != ".cdw" or len(owners) != 1:
         raise ValueError("Не удалось однозначно определить модель чертежа.")
@@ -161,7 +165,12 @@ def enable_marking_link(path, owners, scope):
             marking = props.find("./property[@id='marking']")
             if marking is None:
                 raise ValueError("Не найдено свойство обозначения.")
-            if _linked(marking):
+            if rebuild_for is not None:
+                if not _linked(marking):
+                    raise ValueError("Сначала включите связь обозначения с моделью.")
+                if _marking(props).strip().startswith(rebuild_for):
+                    return
+            elif _linked(marking):
                 return
             code = _enable_source(marking)
             keeper.Properties = ElementTree.tostring(props, encoding="unicode")
@@ -169,10 +178,13 @@ def enable_marking_link(path, owners, scope):
                 raise RuntimeError("Не удалось перестроить вид.")
             if not kapi.api7_module().IKompasDocument2D1(doc).RebuildDocument():
                 raise RuntimeError("Не удалось перестроить чертёж.")
-            current = ElementTree.fromstring(keeper.Properties).find("./property[@id='marking']")
+            refreshed = ElementTree.fromstring(keeper.Properties)
+            current = refreshed.find("./property[@id='marking']")
             if not _linked(current):
                 raise RuntimeError("КОМПАС не включил связь обозначения.")
             _verify_code(current, code)
+            if rebuild_for and not _marking(refreshed).strip().casefold().startswith(rebuild_for.casefold()):
+                raise RuntimeError("После перестроения обозначение осталось от другого проекта. Проверьте модель.")
             if scope.save_document(doc, path) is False or doc.Changed:
                 raise RuntimeError("Не удалось сохранить чертёж.")
 
@@ -208,8 +220,12 @@ def document_info(path, *, inspect_links=True, owners=()):
     with kapi.connected_application() as app:
         with kapi.managed_document(app.Documents, path, quiet_application=app) as (doc, _):
             props = ElementTree.fromstring(KompasAssemblyReader.cast(doc, PROPERTY_KEEPER_IID).Properties)
-            stamp = _drawing_issues(doc, path, props, owners) if path.suffix.casefold() == ".cdw" else ()
-            return _marking(props), _value(props, "name"), stamp, tuple(nested_links(doc, path)) if inspect_links else ()
+            first, stamp = None, ()
+            if path.suffix.casefold() == ".cdw":
+                first = next(_model_views(doc, path), None)
+                stamp = _view_issues(_check_stamp(doc), first, props, owners)
+            links = tuple(nested_links(doc, path)) if inspect_links else ()
+            return _marking(props), _value(props, "name"), stamp, links, first[0] if first else None
 
 
 def nested_links(document, path):
