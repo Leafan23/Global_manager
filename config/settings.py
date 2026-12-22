@@ -8,6 +8,7 @@ from tempfile import NamedTemporaryFile
 
 
 from core.models import AssemblyScan, SpecificationRow, SUPPLY_FIELDS
+from core.materials import DEFAULT_UNITS
 
 RECENT_LIMIT = 10
 
@@ -29,9 +30,20 @@ class AppSettings:
     options: dict = field(default_factory=dict)
     trees: dict = field(default_factory=dict)
 
+    def material_units(self):
+        units = self.options.get("material_units")
+        if isinstance(units, list) and units and all(isinstance(u, str) and u.strip() for u in units):
+            return units
+        return list(DEFAULT_UNITS)
+
     def remember_tree(self, path, scan, embodiment):
         self.remember_assembly(path)
+        from core.structure import iter_occurrences
+        if scan.unsaved or any(item.row.unsaved for item in iter_occurrences(scan.rows)):
+            self.forget_tree(path)
+            return
         self.trees[self._designation_key(Path(path))] = {
+            "material": scan.material,
             "embodiment": embodiment, "rows": [asdict(row) for row in scan.rows],
             "missing_children": [asdict(row) for row in scan.missing_children],
             "attached_documents": scan.attached_documents, "marking": scan.marking, "name": scan.name,
@@ -52,6 +64,7 @@ class AppSettings:
                                 frozenset(data["drawings_with_specification"]),
                                 tuple(map(_restore_row, data.get("missing_children", ()))), data.get("name", ""),
                                 data.get("section", ""), data.get("note", ""), data.get("execution", -1),
+                                material=data.get("material", ""),
                                 **{k: data.get(k, "") for k in SUPPLY_FIELDS}), data["embodiment"]
         except (KeyError, TypeError, ValueError, RecursionError):
             self.trees.pop(key, None)

@@ -23,7 +23,7 @@ _STAMP = {IssueKind.STAMP_MARKING: 2, IssueKind.STAMP_NAME: 1}
 def verify_files(source, scan, *, index=None, policy=None, current=True, rebuilt=None):
     if policy is not None:
         return validate(source, scan, policy, index, current, rebuilt=set() if rebuilt is None else rebuilt)
-    from validation.engine import filtered_scan
+    from validation.engine import filtered_scan, check_material_units
     if scan.execution > 0:
         return []
     results = FileCheck().run(str(source), filtered_scan(scan), exists=lambda path: file_exists(Path(path)))
@@ -36,7 +36,7 @@ def verify_files(source, scan, *, index=None, policy=None, current=True, rebuilt
                 issues = (CheckIssue(IssueKind.DRAWING_READ, f"Не удалось проверить основную надпись: {error}"),)
             results[index] = replace(result, issues=(*result.issues, *issues))
     report_progress(len(results), len(results))
-    return results
+    return check_material_units(source, scan, results)
 
 
 class FileCheckRepair:

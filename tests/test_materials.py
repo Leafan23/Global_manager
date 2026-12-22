@@ -1,9 +1,15 @@
 from decimal import Decimal
+from dataclasses import replace
+from pathlib import PureWindowsPath
 from unittest import TestCase
 from unittest.mock import Mock
 from xml.etree import ElementTree
 
-from core.models import SpecificationRow
+from core.models import AssemblyScan, SpecificationRow
+from config.settings import AppSettings
+from services.project_manager import ProjectManager
+from validation.engine import check_material_units
+from validation.file_check import FileCheckResult, IssueKind
 from integrations.excel.specification import ExcelSpecification
 from integrations.kompas.product_extras import _row
 from services.materials import MaterialsReport
@@ -35,9 +41,51 @@ class MaterialTests(TestCase):
                                        '<property id="name" value="Клей"/>'
                                        '<property id="quantity" value="5" unit="мл"/></root>')
         row = _row(props, "K", "2,5", ())
-        self.assertEqual((row.quantity, row.unit), (2.5, "мл"))
+        self.assertEqual((row.quantity, row.unit), (2.5, ""))
+        ElementTree.SubElement(props, "property", id="note", value="л с запасом")
+        row = _row(props, "K", "2,5 мл", ())
+        self.assertEqual((row.quantity, row.unit, row.note), (2.5, "л", "л с запасом"))
         row = _row(props, "K", "нет данных", ())
         self.assertIsNone(MaterialsReport([row]).rows[0].quantity)
+
+    def test_unknown_units_stay_separate(self):
+        project = ProjectManager(AppSettings())
+        rows = [SpecificationRow("", "Узел", count, False, (replace(material(2), note=note),))
+                for count, note in [(1, ""), (3, "С запасом"), (4, "метры")]]
+        scan, _ = project.with_units(AssemblyScan(rows, ()))
+        self.assertEqual([(r.quantity, r.unit) for r in MaterialsReport(scan.rows).rows],
+                         [(2, ""), (6, ""), (8, "")])
+
+    def test_custom_units_and_restore(self):
+        project = ProjectManager(AppSettings(options={"material_units": ["бухт"]}))
+        rows = [replace(material(2), note="Бухт с запасом"), replace(material(5), note="м")]
+        scan, _ = project.with_units(AssemblyScan(rows, ()))
+        self.assertEqual([r.unit for r in scan.rows], ["бухт", ""])
+        project._settings.options.clear()
+        scan, _ = project.with_units(scan)
+        self.assertEqual([r.unit for r in scan.rows], ["", "м"])
+
+    def test_check_owner_and_manual_error(self):
+        root = PureWindowsPath("C:/П/Головная.a3d")
+        owner = root.with_name("Узел.a3d")
+        spec, drawing = owner.with_suffix(".spw"), owner.with_suffix(".cdw")
+        items = (material(1), replace(material(3), note="С запасом"),
+                 replace(material(1), note="м текст"), replace(material(1), note="бухт"))
+        group = SpecificationRow("", "Узел", 2, False, items, file_path=owner.name,
+                                 attached_documents=(spec.name, drawing.name))
+        scan = AssemblyScan([group, replace(group, section="Прочие изделия", file_path="Другой.a3d")],
+                            (), drawings_with_specification=frozenset([str(drawing)]),
+                            material_units=("м", "бухт"))
+        for paths, target in [([root, owner, spec, drawing], spec), ([root, owner, drawing], drawing),
+                              ([root, owner], owner)]:
+            results = check_material_units(root, scan, [FileCheckResult(p, (), ()) for p in paths])
+            failed, = [r for r in results if r.issues]
+            self.assertEqual((failed.path, failed.status), (target, "error"))
+            first, second = failed.issues
+            self.assertEqual(first.kind, IssueKind.MATERIAL_UNIT)
+            self.assertFalse(first.automatic)
+            self.assertIn("Не указана", first)
+            self.assertIn("С запасом", second)
 
     def test_excel_supports_both_forms(self):
         scan = ExcelSpecification().read_rows([

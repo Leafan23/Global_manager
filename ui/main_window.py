@@ -19,7 +19,7 @@ from ui.file_check_window import FileCheckWindow
 from ui.opening import bind_location, OpenSourceDialog, _open_files
 from ui.reports import ReportsWindow
 from ui.material_library import LibraryWindow, FILTER
-from integrations.kompas.material_assignment import standard_library, targets, assign_material
+from integrations.kompas.material_assignment import standard_library, targets, assign_material, refresh_models
 from ui.assembly_tree import AssemblyTree
 
 
@@ -31,6 +31,11 @@ class SpecificationApp(ctk.CTk):
         self.minsize(1000, 400)
         self._reports_window: ReportsWindow | None = None
         self._background_active = False
+        self._library_window = None
+        self._selection_page = None
+        self._explicit_rows = None
+        from ui.clipboard import enable_clipboard
+        enable_clipboard(self)
         self._settings_store = SettingsStore()
         self._settings = self._settings_store.load()
         self._project = ProjectManager(self._settings)
@@ -79,8 +84,8 @@ class SpecificationApp(ctk.CTk):
         table_frame.rowconfigure(0, weight=1)
         self._configure_theme()
         self._table = ttk.Treeview(
-            table_frame, columns=("position", "name", "section", "kind", "quantity", "category", "method", "path"),
-            displaycolumns=("name", "section", "kind", "quantity", "category", "method", "path"),
+            table_frame, columns=("position", "name", "section", "kind", "quantity", "category", "method", "path", "material"),
+            displaycolumns=("name", "section", "kind", "quantity", "category", "material", "method", "path"),
             show="tree headings", style="Assembly.Specification.Treeview",
         )
         self._tree = AssemblyTree(self._table)
@@ -93,6 +98,8 @@ class SpecificationApp(ctk.CTk):
         self._table.heading("category", text="Категория")
         self._table.heading("method", text="Способ изготовления")
         self._table.heading("path", text="Путь к файлу")
+        self._table.heading("material", text="Материал")
+        self._table.column("material", width=220, stretch=False)
         self._table.column("#0", width=220, minwidth=145, stretch=False)
         self._table.column("position", width=90, minwidth=75, stretch=False)
         self._table.column("name", width=260, minwidth=130, stretch=False)
@@ -111,6 +118,8 @@ class SpecificationApp(ctk.CTk):
 
         self._create_actions_panel()
         self._table.bind("<Double-1>", self._open_tree_row)
+        self._table.bind("<KeyRelease>", lambda _: self._selection_changed(), add="+")
+        self._table.bind("<ButtonRelease-1>", lambda _: self._selection_changed(), add="+")
         bind_location(self._table, self._tree_paths, self._material_menu)
 
         self._status = ctk.CTkLabel(
@@ -300,6 +309,9 @@ class SpecificationApp(ctk.CTk):
             return
         self._reports_window = ReportsWindow(self, self._project.path, self._project.scan.rows,
                                              marking=self._project.scan.marking,
+                                             scan=self._project.scan,
+                                             on_selection=self._selection_changed,
+                                             on_refresh=self._refresh_models if self._is_kompas() else None,
                                              assign=self._select_material if self._is_kompas() else None,
                                              edit=self._edit_model if self._is_kompas() else None)
 
@@ -597,87 +609,213 @@ class SpecificationApp(ctk.CTk):
         if self._is_kompas() and any(key not in self._tree.documents for key in self._table.selection()):
             menu.add_command(label="Назначить материал…", command=lambda: self._library(strict=True))
 
-    def _library(self, strict=False):
-        if self._background_active:
-            return
-        keys = self._table.selection()
-        selected = [self._tree.rows[key] for key in keys if key in self._tree.rows]
-        root = bool(set(keys).intersection(self._table.get_children("")))
-        if self._is_kompas() and (selected or root):
-            try:
-                groups = self._material_targets(selected, root)
-            except (ValueError, OSError) as error:
-                if strict:
-                    messagebox.showwarning("Назначение материала", str(error), parent=self)
-                    return
-            else:
-                self._open_material_picker(groups, self)
-                return
-        LibraryWindow(self, self._library_path())
+    def _selection_changed(self, page=None):
+        self._selection_page = page
+        self._explicit_rows = None
+        self._update_library()
 
-    def _material_targets(self, rows, root=False):
-        if not self._project.index:
+    def _current_groups(self):
+        if not self._is_kompas() or not self._project.index:
             raise ValueError("Сначала отсканируйте сборку.")
+        page = self._selection_page
+        root = False
+        if self._explicit_rows is not None:
+            rows = self._explicit_rows
+        elif page is not None:
+            if not page.winfo_exists():
+                raise ValueError("Повторите выбор моделей.")
+            rows = page.selected_sources()
+        else:
+            keys = self._table.selection()
+            rows = [self._tree.rows[key] for key in keys if key in self._tree.rows]
+            root = bool(set(keys).intersection(self._table.get_children("")))
         return targets(self._project.index, rows, self._project.scan.execution, include_root=root)
 
+    def _update_library(self):
+        window = self._library_window
+        if window and window.winfo_exists():
+            label = "Ведомость" if self._selection_page else "Дерево"
+            if self._explicit_rows is not None:
+                label = "Свойства"
+            try:
+                count = 0 if self._background_active else sum(map(len, self._current_groups().values()))
+            except (ValueError, OSError):
+                count = 0
+            window.set_selection(label, count)
+            window.active_button.configure(state="normal" if not self._background_active
+                                           and window.current().material else "disabled")
+
+    def _library(self, strict=False):
+        if strict:
+            self._selection_changed()
+        self._show_library(strict)
+
     def _select_material(self, rows, parent):
+        if hasattr(parent, "selected_sources"):
+            self._selection_changed(parent)
+        else:
+            self._selection_page = None
+            self._explicit_rows = rows
+        self._show_library(True)
+
+    def _show_library(self, strict):
+        if self._background_active:
+            return
+        if strict:
+            try:
+                self._current_groups()
+            except (ValueError, OSError) as error:
+                messagebox.showwarning("Назначение материала", str(error), parent=self)
+                return
+        if not self._library_window or not self._library_window.winfo_exists():
+            self._library_window = LibraryWindow(self, self._library_path(), self._assign_selected,
+                                                 on_active=self._active_changed)
+        self._update_library()
+        self._library_window.deiconify()
+        self._library_window.lift()
+
+    def _assign_selected(self, material):
         if self._background_active:
             return
         try:
-            groups = self._material_targets(rows)
+            groups = self._current_groups()
         except (ValueError, OSError) as error:
-            messagebox.showwarning("Назначение материала", str(error), parent=parent)
+            messagebox.showwarning("Материал", str(error), parent=self._library_window)
             return
-        self._open_material_picker(groups, parent)
-
-    def _open_material_picker(self, groups, parent):
-        source, scan = self._project.path, self._project.scan
-        embodiment = self._project.embodiment
         count = sum(map(len, groups.values()))
+        names = "\n".join(str(p.relative_to(self._project.path.resolve().parent)) for p in list(groups)[:8])
+        if len(groups) > 8:
+            names += f"\n… ещё {len(groups) - 8}"
+        if messagebox.askyesno("Назначение материала",
+                f"Назначить «{material.name}» ({material.density} г/см³)?\n"
+                f"Объектов — {count}. Файлов — {len(groups)}.\n{names}\n\n"
+                "Закрытые модели будут сохранены. Открытые сохраните вручную в КОМПАСе.\n"
+                "Изменятся все вхождения выбранных моделей. Штриховка отдельно не задаётся.",
+                parent=self._library_window):
+            self._sync_models(groups, material)
 
-        def assign(material):
-            if scan is not self._project.scan or source != self._project.path or self._background_active:
-                messagebox.showwarning("Материал", "Повторите выбор моделей.", parent=parent)
+    def _active_changed(self, name):
+        if not self._project.index or not self._is_kompas() or self._background_active:
+            return
+        path = Path(name).resolve()
+        index = self._project.index
+        if path not in index.by_model:
+            return
+        rows = [item.row for item in index.by_model[path]]
+        groups = targets(index, rows, self._project.scan.execution,
+                         include_root=path == index.root, read_only=True)
+        self._sync_models(groups, material_only=True)
+
+    def _refresh_models(self, rows, parent):
+        if self._background_active or not self._project.index:
+            return
+        try:
+            groups = targets(self._project.index, rows, self._project.scan.execution, read_only=True)
+        except (OSError, ValueError) as error:
+            messagebox.showwarning("Обновить свойства", str(error), parent=parent)
+            return
+        self._sync_models(groups)
+
+    def _sync_models(self, groups, material=None, material_only=False):
+        source, scan = self._project.path, self._project.scan
+        count = sum(map(len, groups.values()))
+        title = "Назначение материала" if material else "Обновление свойств"
+        work = (partial(assign_material, source, groups, material) if material else
+                partial(refresh_models, groups, full=not material_only))
+
+        def complete(result):
+            changes, errors = result
+            if source != self._project.path or scan is not self._project.scan:
+                self._status.configure(text="Состав изменился. Повторите обновление.")
                 return
-            names = "\n".join(str(path.relative_to(source.resolve().parent)) for path in list(groups)[:8])
-            if len(groups) > 8:
-                names += f"\n… ещё {len(groups) - 8}"
-            if not messagebox.askyesno("Назначение материала",
-                    f"Назначить «{material.name}» ({material.density} г/см³)?\n"
-                    f"Объектов — {count}. Файлов для сохранения — {len(groups)}.\n{names}\n\n"
-                    "Изменятся все вхождения выбранных моделей. Штриховка отдельно не задаётся.",
-                    parent=parent):
-                return
-
-            def work():
-                done, errors = assign_material(source, groups, material)
-                try:
-                    updated = self._project.read(source, refresh_sources=True, embodiment=embodiment)
-                except Exception as error:
-                    errors.append(f"Повторите сканирование · {error}")
-                    updated = None
-                return done, errors, updated
-
-            def complete(result):
-                done, errors, updated = result
-                reports = self._reports_window
-                if updated:
-                    self._reports_window = None
+            if changes:
+                replacements = self._project.apply_snapshots(changes)
+                updated = self._project.scan
+                if material or material_only:
+                    self._tree.update_materials(updated, replacements)
                 else:
-                    self._settings.forget_tree(source)
-                    self._save_settings()
-                self._refresh_tree(updated)
-                if updated and reports and reports.winfo_exists():
-                    self._reports_window = reports
-                    reports.refresh(updated.rows, updated.marking)
-                text = f"Материал назначен · {done} из {count}"
-                self._status.configure(text=text)
-                if errors:
-                    messagebox.showwarning("Материал", text + "\n" + "\n".join(errors), parent=self)
+                    self._redraw_rows(updated, replacements)
+                if self._explicit_rows:
+                    self._explicit_rows = [replacements.get(id(r), r) for r in self._explicit_rows]
+                reports = self._reports_window
+                if reports and reports.winfo_exists():
+                    reports.sync(updated, replacements)
+                self._settings.remember_tree(source, updated, self._project.embodiment)
+                self._save_settings()
+            text = f"{title} · {len(changes)} из {count}"
+            if any(fields["unsaved"] for fields in changes.values()):
+                text += "   * Сохраните изменения в КОМПАСе"
+            self._status.configure(text=text)
+            self._update_library()
+            if errors:
+                messagebox.showwarning(title, text + "\n" + "\n".join(errors), parent=self)
 
-            self._run_job("Назначение материала", work, complete, show_progress=True)
+        self._run_job(title, work, complete, show_progress=True)
 
-        LibraryWindow(parent, self._library_path(), assign, count)
+    def _redraw_rows(self, updated, replacements):
+        selected = set(self._table.selection())
+        keep, expanded = set(), set()
+        for key, row in self._tree.rows.items():
+            identity = id(replacements.get(id(row), row))
+            if key in selected:
+                keep.add(identity)
+            if self._table.item(key, "open"):
+                expanded.add(identity)
+        scroll = self._table.yview()[0]
+        self._tree.reset(False)
+        self._tree.render(self._project.path, updated)
+        for key, row in self._tree.rows.items():
+            if id(row) in expanded:
+                self._table.item(key, open=True)
+            if id(row) in keep:
+                self._table.selection_add(key)
+        self._table.yview_moveto(scroll)
+
+
+    def _unit_settings(self, parent):
+        from core.materials import DEFAULT_UNITS, normalize_unit
+
+        window = ctk.CTkToplevel(parent)
+        window.title("Единицы измерения материалов")
+        window.transient(parent)
+        ctk.CTkLabel(window, text="Укажите сокращения через пробел или запятую.\n"
+                     "Первое слово примечания задаёт единицу измерения. Пример — м с запасом.",
+                     justify="left").pack(padx=16, pady=12)
+        editor = ctk.CTkTextbox(window, width=560, height=120, wrap="word")
+        editor.pack(padx=16)
+
+        def fill(units):
+            editor.delete("1.0", "end")
+            editor.insert("1.0", ", ".join(units))
+
+        def save():
+            units = {}
+            for value in editor.get("1.0", "end").replace(",", " ").replace(";", " ").split():
+                unit = normalize_unit(value)
+                if unit:
+                    units.setdefault(unit.casefold(), unit)
+            if not units:
+                messagebox.showwarning("Единицы измерения", "Введите хотя бы одну единицу.", parent=window)
+                return
+            self._settings.options["material_units"] = list(units.values())
+            if self._is_kompas() and self._project.scan:
+                scan, changed = self._project.with_units(self._project.scan)
+                self._project.set_scan(scan)
+                if changed:
+                    self._redraw_rows(scan, changed)
+                    if self._reports_window and self._reports_window.winfo_exists():
+                        self._reports_window.sync(scan, changed)
+                    self._selection_changed()
+            self._save_settings()
+            window.destroy()
+
+        fill(self._settings.material_units())
+        ctk.CTkButton(window, text="По умолчанию", command=lambda: fill(DEFAULT_UNITS)).pack(
+            side="left", padx=16, pady=12)
+        ctk.CTkButton(window, text="Принять", command=save).pack(side="right", padx=16, pady=12)
+        window.wait_visibility()
+        window.grab_set()
+        self.wait_window(window)
 
     def _library_settings(self, parent):
         from material_library.library import Library
@@ -737,6 +875,8 @@ class SpecificationApp(ctk.CTk):
                 window.grab_set()
 
         ctk.CTkButton(window, text="Библиотека материалов", command=lambda: edit(self._library_settings)).pack(
+            fill="x", padx=20, pady=(0, 8))
+        ctk.CTkButton(window, text="Единицы измерения материалов", command=lambda: edit(self._unit_settings)).pack(
             fill="x", padx=20, pady=(0, 8))
         ctk.CTkButton(window, text="Настройки экспорта", command=lambda: edit(self._export_settings)).pack(
             fill="x", padx=20, pady=(0, 8),
@@ -904,6 +1044,7 @@ class SpecificationApp(ctk.CTk):
         if self._background_active or self._choose.cget("state") == "disabled":
             return
         self._background_active = True
+        self._update_library()
         controls = (self._choose, self._scan, self._rename_button, self._properties_button,
                     self._embodiment_button)
         states = [control.cget("state") for control in controls]
@@ -932,6 +1073,7 @@ class SpecificationApp(ctk.CTk):
                 self._progress.stop()
                 self._progress.grid_remove()
             self._background_active = False
+            self.after_idle(self._update_library)
             for control, state in zip(controls, states):
                 control.configure(state=state)
             if self._stop_event is not None:
@@ -1004,7 +1146,7 @@ class SpecificationApp(ctk.CTk):
             self._refresh_tree(updated)
             if keep_report is not None and keep_report.winfo_exists():
                 self._reports_window = keep_report
-                keep_report.refresh(updated.rows, updated.marking)
+                keep_report.sync(updated, replacements)
             selected = None if row else next(iter(self._table.get_children()), None)
             for key, value in self._tree.rows.items():
                 if id(value) in expanded:
@@ -1173,6 +1315,7 @@ class SpecificationApp(ctk.CTk):
             self._reports_window.destroy()
         self._reports_window = None
         self._project.set_scan(None)
+        self._selection_changed()
         self._rename_button.configure(state="disabled")
         self._properties_button.configure(state="disabled")
         self._check_button.configure(state="normal" if self._is_kompas() else "disabled")
@@ -1201,6 +1344,8 @@ class SpecificationApp(ctk.CTk):
         self._clear_table()
         if result is None:
             return
+        if self._is_kompas():
+            result, _ = self._project.with_units(result)
         self._project.set_scan(result)
         if self._project.path is not None:
             if restored:

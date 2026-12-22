@@ -609,7 +609,7 @@ class KompasAssemblyReader:
                 links = tuple(link for link in attachments.for_assembly() if Path(link) != path)
                 return AssemblyScan(rows, links, component.marking, tuple(attachments.warnings),
                                     attachments.drawings_with_specification, component.missing_children, component.name,
-                                    component.section, component.note, component.execution)
+                                    component.section, component.note, component.execution, material=component.material)
 
     _find_open_document = staticmethod(kapi.find_open_document)
     indexed_property = staticmethod(kapi.indexed_property)

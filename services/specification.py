@@ -44,7 +44,7 @@ class SpecificationBuilder:
                 execution=execution if isinstance(execution, int) else -1,
                 missing_children=missing if isinstance(missing, tuple) else (),
                 note=component.note, is_body=is_body, property_name=property_name,
-                material=component.material if detail else "",
+                material=getattr(component, "material", ""),
                 mass_kg=component.mass_kg if detail or section.strip().casefold() in PURCHASE_SECTIONS else 0.0,
                 attached_documents=component.attached_documents,
                 sheet_formats=component.sheet_formats,
@@ -150,20 +150,21 @@ class DetailsReport:
         for row, quantity, path in _occurrences(rows, assembly_path):
             checkpoint()
             if row.detail and row.section.strip().casefold() == "детали":
-                key = (row.marking, row.name, row.material, row.mass_kg, row.note, row.manufacturing_method)
+                key = (row.marking, row.name, row.material, row.note, row.manufacturing_method)
                 quantities[key] += quantity
                 sources.setdefault(key, []).append(row)
                 if path:
                     paths.setdefault(key, set()).add(path)
 
         self.rows = [
-            DetailsReportRow(*key[:2], quantity, *key[2:5], tuple(sorted(paths.get(key, ()))), key[5], tuple(sources[key]))
-            for key, quantity in sorted(
-                quantities.items(),
-                key=lambda item: (*item[0][:3], -1 if item[0][3] is None else item[0][3], *item[0][4:]),
-            )
+            DetailsReportRow(*key[:2], quantity, key[2], sources[key][0].mass_kg, key[3],
+                             tuple(sorted(paths.get(key, ()))), key[4], tuple(sources[key]))
+            for key, quantity in sorted(quantities.items())
         ]
         self.total_quantity = sum(quantities.values())
+        self.total_mass = sum((Decimal(str(r.mass_kg)) * Decimal(str(r.quantity))
+                               for r in self.rows if r.mass_kg is not None), Decimal(0))
+        self.missing_mass = sum(r.mass_kg is None for r in self.rows)
 
 
 def _occurrences(rows: list[SpecificationRow], assembly_path: str):

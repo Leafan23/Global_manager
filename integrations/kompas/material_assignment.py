@@ -21,7 +21,7 @@ def standard_library():
         return None
 
 
-def targets(index, selected, embodiment=None, *, include_root=False):
+def targets(index, selected, embodiment=None, *, include_root=False, read_only=False):
     """Report rows reference the same objects as the scan, including grouped bodies."""
     scope = ProjectWriteScope.from_assembly(index.root)
     ids = {id(row) for row in selected if row and (row.is_body or
@@ -48,8 +48,8 @@ def targets(index, selected, embodiment=None, *, include_root=False):
         else:
             path, execution = item.model_path, row.execution
             keys = (None,)
-        path = scope.require(path)
-        if not path.is_file():
+        path = Path(path).resolve() if read_only else scope.require(path)
+        if not read_only and not path.is_file():
             raise FileNotFoundError(f"Файл не найден · {path}")
         for key in keys:
             groups[path][execution, key] = row
@@ -58,7 +58,7 @@ def targets(index, selected, embodiment=None, *, include_root=False):
     return dict(groups)
 
 
-def _objects(doc, path, entries):
+def _objects(doc, path, entries, *, reading=False):
     model = KompasAssemblyReader.cast(doc, DOCUMENT_3D_IID)
     root = model.TopPart
     manager = _embodiments_manager(doc)
@@ -76,8 +76,8 @@ def _objects(doc, path, entries):
             objects.append((root, root))
         else:
             body = bodies.get(key)
-            if (not body or body.marking.strip() != row.marking or
-                    body.name.strip() != (row.property_name if row.property_name is not None else row.name)):
+            if not body or (not reading and (body.marking.strip() != row.marking or
+                    body.name.strip() != (row.property_name if row.property_name is not None else row.name))):
                 raise ValueError(f"Тело «{row.name}» изменилось. Повторите сканирование.")
             objects.append((body._dispatch, body._mass_properties))
     return model, objects
@@ -126,28 +126,85 @@ def assign_active(material, confirm):
         return name
 
 
+def _snapshot(doc, path, entries, unsaved, *, full=False):
+    from integrations.kompas.assembly import KompasBody
+    from integrations.kompas.manufacturing import KompasManufacturingStore
+
+    objects = _objects(doc, path, entries, reading=True)[1]
+    changes = {}
+    for (execution, key), (obj, props) in zip(entries, objects):
+        body = key is not None
+        component = (KompasBody if body else KompasComponent)(obj, path.parent)
+        fields = dict(material=component.material, mass_kg=component.mass_kg, unsaved=unsaved)
+        if full:
+            fields.update(marking=component.marking.strip(), name=component.name.strip(),
+                          section=component.section, note=component.note, sheet_formats=component.sheet_formats)
+            if not body:
+                store = KompasManufacturingStore()
+                fields.update(store.read_supply(doc, obj))
+                if obj.Detail:
+                    info = store.read_model(doc, obj)
+                    fields.update(manufacturing_method=info.manufacturing_method, first_operation=info.first_feature)
+        changes[path, execution, key] = fields
+    return changes
+
+
+def refresh_models(groups, *, full=True):
+    from core.progress import report_progress
+
+    changes, errors = {}, []
+    with api.quiet_application("Откройте КОМПАС‑3D для чтения свойств.") as app:
+        for n, (path, entries) in enumerate(groups.items(), 1):
+            try:
+                if not path.is_file():
+                    raise FileNotFoundError("Файл отсутствует.")
+                with api.managed_document(app.Documents, path) as (doc, opened):
+                    if Path(doc.PathName).resolve() != path:
+                        raise ValueError("Открыт другой документ.")
+                    by_execution = defaultdict(dict)
+                    for key, row in entries.items():
+                        by_execution[key[0]][key] = row
+                    for group in by_execution.values():
+                        try:
+                            changes.update(_snapshot(doc, path, group, not opened and bool(doc.Changed), full=full))
+                        except Exception as error:
+                            errors.append(f"{path.name} · {error}")
+            except Exception as error:
+                errors.append(f"{path.name} · {error}")
+            report_progress(n, len(groups))
+    return changes, errors
+
+
 def assign_material(source, groups, material):
+    from core.progress import report_progress
+
     scope = ProjectWriteScope.from_assembly(source)
-    count, errors = 0, []
+    changes, errors = {}, []
     with api.quiet_application("Откройте КОМПАС‑3D для назначения материала.") as app:
-        for path, entries in groups.items():
+        for n, (path, entries) in enumerate(groups.items(), 1):
             try:
                 path = scope.require(path)
                 with api.managed_document(app.Documents, path, read_only=False) as (doc, opened):
                     scope.require_open_document(doc, path)
-                    if not opened or doc.ReadOnly or doc.Changed:
-                        raise ValueError("Закройте модель в КОМПАСе и проверьте доступ на запись.")
+                    if doc.ReadOnly or (opened and doc.Changed):
+                        raise ValueError("Файл защищён от записи или изменился при открытии.")
                     model, objects = _objects(doc, path, entries)
                     for obj, props in objects:
                         _set_material(obj, props, material)
                     if not api.rebuild(model):
                         raise RuntimeError("Не удалось перестроить модель.")
                     _check(_objects(doc, path, entries)[1], material)
+                    if not opened:
+                        changes.update(_snapshot(doc, path, entries, bool(doc.Changed)))
+                        continue
                     if scope.save_document(doc, path) is False or doc.Changed:
                         raise RuntimeError("Не удалось сохранить модель.")
                 with api.managed_document(app.Documents, path) as (doc, _):
+                    scope.require_open_document(doc, path)
                     _check(_objects(doc, path, entries)[1], material)
-                count += len(entries)
+                    changes.update(_snapshot(doc, path, entries, False))
             except Exception as error:
                 errors.append(f"{path.name} · {error}")
-    return count, errors
+            finally:
+                report_progress(n, len(groups))
+    return changes, errors

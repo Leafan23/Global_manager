@@ -8,6 +8,10 @@ from services.specification import DetailsReport, PurchaseReport, SpecificationR
 from ui.opening import _open_files, bind_location
 
 
+def _display(row):
+    return row.name + (" *" if any(r.unsaved for r in row.sources) else "")
+
+
 class ReportPage(ctk.CTkFrame):
     NUMBER_COLUMNS = {"quantity": float, "mass": float, "length_mm": float, "length_m": float,
                       "price": float, "cost": float}
@@ -48,15 +52,14 @@ class ReportPage(ctk.CTkFrame):
 
         bind_location(self._table, lambda item: self._file_paths.get(item) or (self._source,),
                       self._context)
-        summary = f"Позиций: {len(rows)}" if rows else self.EMPTY_MESSAGE
-        if rows and total_quantity is not None:
-            summary += f"  ·  Общее количество: {total_quantity}"
+        self._data = []
+        self._notes = {}
+        summary = self.summary(len(rows), total_quantity)
         footer = ctk.CTkFrame(self, fg_color="transparent")
         self._footer = footer
         footer.grid(row=2, column=0, columnspan=2, sticky="ew", padx=16, pady=(8, 12))
-        ctk.CTkLabel(footer, text=summary, anchor="w", wraplength=280).pack(
-            side="left", fill="x", expand=True
-        )
+        self._summary = ctk.CTkLabel(footer, text=summary, anchor="w", wraplength=320)
+        self._summary.pack(side="left", fill="x", expand=True)
         ctk.CTkButton(footer, text="Экспорт в Excel", command=self._export_excel).pack(side="right")
         if "note" in self._columns:
             ctk.CTkButton(footer, text="Примечание для экспорта", command=self._edit_note).pack(
@@ -69,14 +72,70 @@ class ReportPage(ctk.CTkFrame):
         if hasattr(self, "_edit_selected"):
             menu.add_command(label="Свойства файла", command=self._edit_selected)
 
-    def enable_material(self, rows, assign):
-        def selected():
-            sources = [source for item in self._table.selection()
-                       for source in rows[self._table.index(item)].sources]
-            assign(sources, self.winfo_toplevel())
-        self._assign_selected = selected
-        ctk.CTkButton(self, text="Назначить материал…", command=selected).grid(
-            row=0, column=0, sticky="e", padx=12, pady=6)
+    def summary(self, count, quantity):
+        text = f"Позиций: {count}" if count else self.EMPTY_MESSAGE
+        if count and quantity is not None:
+            text += f"  ·  Общее количество: {quantity}"
+        return text
+
+    def selected_sources(self, all_items=False):
+        items = self._table.get_children() if all_items else self._table.selection()
+        return [r for key in items for r in self._data[self._table.index(key)].sources]
+
+    def enable_material(self, rows, assign, on_selection, on_refresh):
+        self._data = rows
+        self._assign_selected = lambda: assign(self.selected_sources(), self)
+        buttons = ctk.CTkFrame(self, fg_color="transparent")
+        buttons.grid(row=0, column=0, sticky="e", padx=12, pady=6)
+        ctk.CTkButton(buttons, text="Назначить материал…", command=self._assign_selected).pack(side="right")
+        if on_selection:
+            self._table.bind("<ButtonRelease-1>", lambda _: on_selection(self), add="+")
+            self._table.bind("<KeyRelease>", lambda _: on_selection(self), add="+")
+        if on_refresh:
+            from tkinter import Menu
+            menu = Menu(self, tearoff=False)
+            for label, all_items in (("Выбранные позиции", False), ("Вся ведомость", True)):
+                menu.add_command(label=label, command=lambda all_rows=all_items:
+                                 on_refresh(self.selected_sources(all_rows), self.winfo_toplevel()))
+            refresh = ctk.CTkButton(buttons, text="Обновить свойства ▾",
+                                    command=lambda: menu.tk_popup(refresh.winfo_rootx(),
+                                                                  refresh.winfo_rooty()+refresh.winfo_height()))
+            refresh.pack(side="right", padx=8)
+
+    def sync(self, report, replacements):
+        selected, notes = set(), {}
+        selection = set(self._table.selection())
+        for key, old in zip(self._file_paths, self._data):
+            ids = {id(replacements.get(id(r), r)) for r in old.sources}
+            if key in selection:
+                selected.update(ids)
+            if key in self._notes:
+                notes.update(dict.fromkeys(ids, self._notes[key]))
+        self._report = report
+        self._data = report.rows
+        rows = self.values(report)
+        self._summary.configure(text=self.summary(len(rows), None))
+        keys = list(self._file_paths)
+        self._notes.clear()
+        keep = []
+        for n, ((values, paths), data) in enumerate(zip(rows, report.rows)):
+            key = keys[n] if n < len(keys) else self._table.insert("", "end")
+            ids = [id(r) for r in data.sources]
+            if selected.intersection(ids):
+                keep.append(key)
+            note = next((notes[i] for i in ids if i in notes), None)
+            if note is not None:
+                self._notes[key] = note
+                values = (*values[:-1], note)
+            self._file_paths[key] = paths
+            if tuple(map(str, self._table.item(key, "values"))) != tuple(map(str, values)):
+                self._table.item(key, values=values)
+        for key in keys[len(rows):]:
+            self._table.delete(key)
+            del self._file_paths[key]
+        if set(keep) != selection:
+            self._table.selection_set(keep)
+
 
     def enable_edit(self, rows, edit):
         def selected():
@@ -84,8 +143,9 @@ class ReportPage(ctk.CTkFrame):
             if not item:
                 messagebox.showinfo("Свойства файла", "Выберите позицию ведомости.", parent=self)
                 return
-            edit(rows[self._table.index(item)].sources)
+            edit(self._data[self._table.index(item)].sources)
 
+        self._data = rows
         self._edit_selected = selected
         ctk.CTkButton(self._footer, text="Свойства файла", command=selected).pack(side="right", padx=(0, 8))
 
@@ -103,6 +163,7 @@ class ReportPage(ctk.CTkFrame):
             initialvalue=self._table.set(item, "note"),
         )
         if note is not None:
+            self._notes[item] = note
             self._table.set(item, "note", note)
 
     def _export_excel(self):
@@ -158,7 +219,9 @@ class ReportPage(ctk.CTkFrame):
         for cell in sheet[1]:
             cell.font = Font(bold=True)
         for index, item in enumerate(self._file_paths, start=2):
-            values = self._table.item(item, "values")
+            values = list(self._table.item(item, "values"))
+            if getattr(self, "_data", None) and "name" in self._columns:
+                values[self._columns.index("name")] = self._data[index - 2].name
             for position, (column, value) in enumerate(zip(self._columns, values), start=1):
                 if not value and value != 0:
                     continue
@@ -189,20 +252,23 @@ class PurchaseReportPage(ReportPage):
                ("supplier", "Поставщик", 165), ("note", "Примечание", 165))
 
     def __init__(self, parent, assembly: str, report: PurchaseReport, *, source=None, marking=""):
-        rows = []
-        for row in report.rows:
-            masses = {r.mass_kg for r in row.sources}
-            mass = next(iter(masses)) if len(masses) == 1 else ""
-            usage = ", ".join(code or Path(path).stem for (code, path), count in row.owners)
-            rows.append(((row.name, row.quantity, mass if mass is not None else "", usage,
-                          row.product_code, row.supply_document, row.supplier, row.note), row.file_paths))
-        super().__init__(parent, assembly, rows, report.total_quantity, source=source)
         self._report = report
+        super().__init__(parent, assembly, self.values(report), None, totals={}, source=source)
         self._marking = marking
         self._gost = ctk.BooleanVar(master=self, value=False)
         ctk.CTkCheckBox(self, text="Столбцы по ГОСТ Р 2.106–2019 (без стандартных изделий)",
                         variable=self._gost).grid(row=3, column=0, columnspan=2, sticky="w", padx=16, pady=(0, 10))
 
+
+    @staticmethod
+    def values(report):
+        rows = []
+        for row in report.rows:
+            mass = row.sources[0].mass_kg
+            usage = ", ".join(code or Path(path).stem for (code, path), count in row.owners)
+            rows.append(((_display(row), row.quantity, mass if mass is not None else "", usage,
+                          row.product_code, row.supply_document, row.supplier, row.note), row.file_paths))
+        return rows
 
     def _context(self, menu, item):
         from tkinter import Menu
@@ -225,10 +291,30 @@ class DetailsReportPage(ReportPage):
                ("note", "Примечание", 165))
 
     def __init__(self, parent, assembly: str, report: DetailsReport, *, source=None):
-        rows = [((row.marking, row.name, row.quantity, row.material,
+        self._report = report
+        super().__init__(parent, assembly, self.values(report), None, totals={}, source=source)
+
+    def summary(self, count, quantity):
+        report = self._report
+        self._totals = {"mass": float(report.total_mass)}
+        text = f"Позиций: {count} · Общая масса: {report.total_mass:.3f} кг"
+        if report.missing_mass:
+            text += f" · Без массы: {report.missing_mass}"
+        return text
+
+    def _build_list(self, workbook, Font, get_column_letter):
+        super()._build_list(workbook, Font, get_column_letter)
+        sheet = workbook.active
+        label = "Общая масса, кг"
+        if self._report.missing_mass:
+            label += f" (без данных: {self._report.missing_mass})"
+        sheet.cell(sheet.max_row, 1, label)
+
+    @staticmethod
+    def values(report):
+        return [((row.marking, _display(row), row.quantity, row.material,
                   row.mass_kg if row.mass_kg is not None else "", row.manufacturing_method, row.note), row.file_paths)
                 for row in report.rows]
-        super().__init__(parent, assembly, rows, report.total_quantity, source=source)
 
 
 class MaterialsReportPage(ReportPage):
@@ -239,10 +325,13 @@ class MaterialsReportPage(ReportPage):
                ("unit", "Ед. изм.", 105), ("note", "Примечание", 230))
 
     def __init__(self, parent, source: Path, report: MaterialsReport):
-        rows = [((row.marking, row.name, row.material,
+        super().__init__(parent, source.name, self.values(report), None, totals={}, source=source)
+
+    @staticmethod
+    def values(report):
+        return [((row.marking, _display(row), row.material,
                   format(row.quantity.normalize(), "f") if row.quantity is not None else "",
-                  row.unit or "Не указана", row.note), row.file_paths) for row in report.rows]
-        super().__init__(parent, source.name, rows, None, totals={}, source=source)
+                  row.unit, row.note), row.file_paths) for row in report.rows]
 
 
 class LengthReportPage(ReportPage):
@@ -276,8 +365,101 @@ class LengthReportPage(ReportPage):
         self._table.tag_configure("total", background="#34475c" if ctk.get_appearance_mode() == "Dark" else "#e5edf6")
 
 
+class DocumentList(ReportPage):
+    REPORT_TITLE = SHEET_TITLE = "Документы"
+    EMPTY_MESSAGE = "Нет прикреплённых документов."
+
+    def __init__(self, parent, source, documents):
+        from collections import Counter
+        totals = Counter()
+        for doc in documents:
+            totals.update(doc.counts)
+        formats = sorted(totals)
+        self.COLUMNS = (("marking", "Обозначение", 160), ("name", "Наименование", 190),
+                        ("kind", "Тип", 124), *((fmt, fmt, max(90, 10 * len(fmt))) for fmt in formats),
+                        ("sheets", "Листов", 94), ("path", "Путь", 305), ("error", "Замечание", 230))
+        self.NUMBER_COLUMNS = dict.fromkeys([*formats, "sheets"], int)
+        rows = [((doc.marking, doc.name or doc.path.name, doc.kind,
+                  *(doc.counts.get(fmt, "") for fmt in formats), sum(doc.counts.values()) or "",
+                  str(doc.path), doc.error), (str(doc.path),)) for doc in documents]
+        super().__init__(parent, source.name, rows, None,
+                         totals={**totals, "sheets": sum(totals.values())}, source=source)
+        summary = f"Документов: {len(rows)} · Листов: {sum(totals.values())}"
+        missing = sum(not doc.counts for doc in documents)
+        if missing:
+            summary += f" · Без данных: {missing}"
+        self._summary.configure(text=summary + "\n" + "   ".join(f"{k} — {totals[k]}" for k in formats),
+                                wraplength=620)
+        self._footer.grid(row=3)
+        scroll = ttk.Scrollbar(self, orient="horizontal", command=self._table.xview)
+        scroll.grid(row=2, column=0, sticky="ew", padx=(16, 0))
+        self._table.configure(xscrollcommand=scroll.set)
+        self._table.tag_configure("error", background="#ffd6d6", foreground="#521818")
+        for key, doc in zip(self._file_paths, documents):
+            if doc.error:
+                self._table.item(key, tags=("error",))
+
+
+class DocumentsPage(ctk.CTkFrame):
+    def __init__(self, parent, source, scan):
+        super().__init__(parent)
+        self.source, self.scan = source, scan
+        self.cache, self.documents = {}, []
+        self.table = None
+        self.busy = False
+        bar = ctk.CTkFrame(self, fg_color="transparent")
+        bar.pack(fill="x", padx=12, pady=6)
+        self.mode = ctk.CTkSegmentedButton(bar, values=["Все документы", "Чертежи", "Спецификации"],
+                                            command=self.display)
+        self.mode.set("Все документы")
+        self.mode.pack(side="left")
+        self.reload = ctk.CTkButton(bar, text="Обновить свойства", command=lambda: self.load(True))
+        self.reload.pack(side="right")
+        self.status = ctk.CTkLabel(bar, text="")
+        self.status.pack(side="right", padx=8)
+
+    def load(self, force=False):
+        from services.documents import attached_paths, read_documents
+        if self.busy:
+            return
+        app = self.winfo_toplevel().master
+        if app._background_active or app._choose.cget("state") == "disabled":
+            self.status.configure(text="Ожидание завершения операции…")
+            self.after(350, lambda: self.load(force))
+            return
+        self.busy = True
+        self.reload.configure(state="disabled")
+        self.status.configure(text="Чтение листов…")
+        def done(result):
+            if not self.winfo_exists():
+                return
+            self.busy = False
+            self.reload.configure(state="normal")
+            if isinstance(result, Exception):
+                self.status.configure(text=str(result))
+                return
+            self.status.configure(text="")
+            self.documents, self.cache = result
+            self.display()
+        source, scan, cache = self.source, self.scan, self.cache
+        def loaded(result):
+            done(result)
+            app._status.configure(text=f"Прочитано документов — {len(result[0])}")
+        app._run_job("Чтение листов", lambda: read_documents(attached_paths(source, scan), cache, force),
+                     loaded, on_error=lambda: done(ValueError("Не удалось прочитать листы")),
+                     show_progress=True)
+
+    def display(self, *_):
+        if self.table:
+            self.table.destroy()
+        kind = {"Чертежи": "Чертёж", "Спецификации": "Спецификация"}.get(self.mode.get())
+        self.table = DocumentList(self, self.source, [d for d in self.documents if not kind or d.kind == kind])
+        self.table.pack(fill="both", expand=True)
+
+
 class ReportsWindow(ctk.CTkToplevel):
-    def __init__(self, parent, source: Path, rows: list[SpecificationRow], *, marking="", edit=None, assign=None):
+    def __init__(self, parent, source: Path, rows: list[SpecificationRow], *, marking="", edit=None, assign=None,
+                 scan=None, on_selection=None, on_refresh=None):
         super().__init__(parent)
         self.title("Ведомости")
         self.geometry("1140x540")
@@ -286,6 +468,9 @@ class ReportsWindow(ctk.CTkToplevel):
         self._source = source
         self._edit = edit
         self._assign = assign
+        self._scan = scan
+        self._on_selection = on_selection
+        self._on_refresh = on_refresh
         self._tabs = None
         self.refresh(rows, marking)
 
@@ -294,7 +479,7 @@ class ReportsWindow(ctk.CTkToplevel):
         gost = self._purchase._gost.get() if self._tabs else False
         if self._tabs:
             self._tabs.destroy()
-        tabs = self._tabs = ctk.CTkTabview(self)
+        tabs = self._tabs = ctk.CTkTabview(self, command=self._changed_tab)
         tabs.pack(fill="both", expand=True, padx=12, pady=12)
         source = self._source
         model_path = "" if source.suffix.casefold() == ".xlsx" else str(source)
@@ -309,14 +494,32 @@ class ReportsWindow(ctk.CTkToplevel):
             (DetailsReportPage(tabs.add("Детали и производство"), source.name, details, source=source), details),
             (MaterialsReportPage(tabs.add("Материалы"), source, materials), materials),
         )
+        self.pages = [page for page, _ in pages]
         for page, data in pages:
             page.pack(fill="both", expand=True)
             if self._edit:
                 page.enable_edit(data.rows, self._edit_sources)
             if self._assign:
-                page.enable_material(data.rows, self._assign)
+                page.enable_material(data.rows, self._assign, self._on_selection, self._on_refresh)
         LengthReportPage(tabs.add("Длины"), source, LengthReport(rows)).pack(fill="both", expand=True)
+        if self._scan and source.suffix.lower() == ".a3d":
+            self.documents = DocumentsPage(tabs.add("Документы"), source, self._scan)
+            self.documents.pack(fill="both", expand=True)
         tabs.set(active)
+
+    def _changed_tab(self):
+        if self._tabs.get() == "Документы":
+            self.documents.load()
+
+    def sync(self, scan, replacements):
+        self._scan = scan
+        path = str(self._source)
+        self._purchase._marking = scan.marking
+        for page, report in zip(self.pages, (PurchaseReport(scan.rows, path, scan.marking),
+                                             DetailsReport(scan.rows, path), MaterialsReport(scan.rows, path))):
+            page.sync(report, replacements)
+        if hasattr(self, "documents"):
+            self.documents.scan = scan
 
     def _edit_sources(self, rows):
         options = {(Path(r.file_path), r.execution, r.marking): r for r in rows

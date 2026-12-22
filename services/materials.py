@@ -27,11 +27,11 @@ class MaterialsReport:
             unit = normalize_unit(row.unit)
             base, factor = conversion(unit)
             identity = (row.marking.strip(), row.name.strip(), row.material.strip())
-            key = (*identity, base)
+            key = (*identity, base, 0 if unit else len(groups) + 1)
             groups.setdefault(key, []).append((item, unit, factor))
 
         self.rows = []
-        for (marking, name, material, base), entries in sorted(groups.items()):
+        for (marking, name, material, base, _), entries in sorted(groups.items()):
             units = {unit for _, unit, _ in entries}
             target = base if len(units) > 1 else units.pop()
             total = Decimal(0)

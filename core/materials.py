@@ -4,11 +4,13 @@ from decimal import Decimal
 
 _AMOUNT = re.compile(r"([0-9]+(?:[.,][0-9]+)?(?:[eE][+-]?[0-9]+)?)\s*([A-Za-zА-Яа-яЁёµ%][\w./²³-]*)?")
 _UNITS = {
+    "мм³": ("л", "0.000001"),
     "м": ("м", "1"), "мм": ("м", "0.001"), "см": ("м", "0.01"), "км": ("м", "1000"),
     "л": ("л", "1"), "мл": ("л", "0.001"), "м³": ("л", "1000"), "см³": ("л", "0.001"),
     "кг": ("кг", "1"), "г": ("кг", "0.001"), "мг": ("кг", "0.000001"), "т": ("кг", "1000"),
     "м²": ("м²", "1"), "см²": ("м²", "0.0001"), "мм²": ("м²", "0.000001"),
 }
+DEFAULT_UNITS = "мм см м км мм² см² м² мм³ см³ м³ мл л мг г кг т шт компл упак пог.м рул".split()
 
 
 def normalize_unit(text):
@@ -17,9 +19,12 @@ def normalize_unit(text):
     return key if key in _UNITS else unit
 
 
-def known_unit(text):
-    unit = normalize_unit(text)
-    return unit if unit in _UNITS else ""
+def known_unit(text, allowed=DEFAULT_UNITS):
+    words = text.split(maxsplit=1)
+    if not words:
+        return ""
+    unit = normalize_unit(words[0]).casefold()
+    return next((value for value in allowed if value.casefold() == unit), "")
 
 
 def parse_amount(value, unit=""):

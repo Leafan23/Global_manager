@@ -4,6 +4,7 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
 from core.models import PURCHASE_SECTIONS
+from core.materials import DEFAULT_UNITS, known_unit
 from core.project_links import project_link_name
 from core.progress import report_progress
 from core.cancellation import checkpoint
@@ -245,10 +246,47 @@ def document_project_issue(policy, path, marking, parents, source, markings, edi
     return CheckIssue(K.DRAWING_PROJECT, K.DRAWING_PROJECT.value + detail, False)
 
 
+def check_material_units(source, scan, results):
+    """Use only the owning assembly's direct documents already present in the check."""
+    available = {r.path for r in results}
+    inline = {reference_path(p, reference_path(source, None)) for p in scan.drawings_with_specification}
+    issues = defaultdict(dict)
+    units = scan.material_units or DEFAULT_UNITS
+
+    def visit(owner, links, rows):
+        docs = [reference_path(link, owner) for link in links if link]
+        specs = [p for p in docs if p in available and p.suffix.lower() == ".spw"]
+        drawings = [p for p in docs if p in available and p in inline and p.suffix.lower() == ".cdw"]
+        target = (specs or drawings or [owner])[0]
+        for row in rows:
+            section = row.section.strip().casefold()
+            if row.execution > 0 or section in PURCHASE_SECTIONS:
+                continue
+            if section == "материалы":
+                note = row.note.strip()
+                if known_unit(note, units):
+                    continue
+                name = row.name or row.material or row.marking
+                message = (f"Не удалось определить единицу измерения материала «{name}».\n"
+                           f"Текущее примечание — «{note}»." if note else
+                           f"Не указана единица измерения материала «{name}» в спецификации.")
+                issues[target][message] = CheckIssue(K.MATERIAL_UNIT, message)
+            elif row.children and not row.detail:
+                if row.file_path:
+                    visit(reference_path(row.file_path, owner), row.attached_documents, row.children)
+                else:
+                    visit(owner, links, row.children)
+
+    visit(reference_path(source, None), scan.attached_documents, scan.rows)
+    return [replace(r, issues=(*r.issues, *issues[r.path].values())) if r.path in issues else r
+            for r in results]
+
+
 def validate(source, scan, policy, index=None, current=True, *, rebuilt=None):
     scope = ProjectWriteScope.from_assembly(source)
     if scan.execution > 0:
         return []
+    original = scan
     scan = filtered_scan(scan)
     index = ProjectIndex.build(source, scan)
     markings, occurrence_issues = occurrence_checks(index, scope, current, rebuilt)
@@ -489,4 +527,4 @@ def validate(source, scan, policy, index=None, current=True, *, rebuilt=None):
             for issue in r.issues:
                 if issue.kind == K.FILE_NAME:
                     issue.automatic = False
-    return results
+    return check_material_units(source, original, results)

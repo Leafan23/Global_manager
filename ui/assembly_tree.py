@@ -60,7 +60,7 @@ class AssemblyTree:
         self.rows.clear()
         self.documents.clear()
         self._table.delete(*self._table.get_children())
-        columns = ("name", "section", "kind", "quantity", "category", "method", "path")
+        columns = ("name", "section", "kind", "quantity", "category", "material", "method", "path")
         self._table.configure(displaycolumns=("position", *columns) if self.excel else columns)
 
     def render(self, path, result):
@@ -72,7 +72,7 @@ class AssemblyTree:
             parent = self._table.insert(
                 "", "end", text=result.marking.strip(), open=True, image=self._tree_icons["assembly"],
                 tags=("missing",) if missing else (),
-                values=("", path.name, "", "Сборка", 1, "", "", str(path)),
+                values=("", path.name, "", "Сборка", 1, "", "", str(path), material_text(result)),
             )
             if missing:
                 return f"Файл сборки не найден: {path}"
@@ -126,7 +126,7 @@ class AssemblyTree:
                     kind = "Материал"
                     amount = ("?" if row.quantity_missing else
                               amount_text(Decimal(str(row.quantity)) * Decimal(str(parent_quantity))))
-                    display_quantity = f"{amount} {row.unit or '?'}"
+                    display_quantity = f"{amount} {row.unit}".rstrip()
                     name = name or row.material
             elif section == "детали" or row.manufacturing_method:
                 category = "Изготовление"
@@ -140,7 +140,7 @@ class AssemblyTree:
                 image=self._tree_icons[icon],
                 tags=("missing",) if missing else (),
                 values=(row.position, name, row.section, kind, display_quantity, category,
-                        row.manufacturing_method, row.file_path or "—"),
+                        row.manufacturing_method, row.file_path or "—", material_text(row)),
             )
             self.rows[item] = row
             if missing:
@@ -155,3 +155,17 @@ class AssemblyTree:
                 details += child_details
                 assemblies += child_assemblies
         return details, assemblies
+
+    def update_materials(self, scan, replacements):
+        for key, row in self.rows.items():
+            if id(row) in replacements:
+                updated = replacements[id(row)]
+                self.rows[key] = updated
+                self._table.set(key, "material", material_text(updated))
+        roots = self._table.get_children("")
+        if roots:
+            self._table.set(roots[0], "material", material_text(scan))
+
+
+def material_text(row):
+    return row.material + (" *" if row.unsaved else "")

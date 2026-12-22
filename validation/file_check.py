@@ -34,6 +34,7 @@ def file_exists(path: Path) -> bool:
 
 
 class IssueKind(Enum):
+    MATERIAL_UNIT = "Единица измерения материала не указана или не распознана"
     NAME_CONFLICT = "Имя файла занято"
     FROM_FILE = "Имя файла не соответствует обозначению"
     DETACH = "Лишний прикреплённый документ"
@@ -58,7 +59,7 @@ class IssueKind(Enum):
 
     @property
     def automatic(self):
-        return self not in (IssueKind.DRAWING_READ, IssueKind.NAME_CONFLICT)
+        return self not in (IssueKind.DRAWING_READ, IssueKind.NAME_CONFLICT, IssueKind.MATERIAL_UNIT)
 
 
 class CheckIssue(str):

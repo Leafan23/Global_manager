@@ -112,7 +112,7 @@ class MaterialForm(ctk.CTkToplevel):
 
 
 class LibraryWindow(ctk.CTkToplevel):
-    def __init__(self, parent, path=None, assign=None, count=0):
+    def __init__(self, parent, path=None, assign=None, count=0, on_active=None):
         super().__init__(parent)
         self.title("Библиотека материалов")
         self.geometry("1060x620")
@@ -121,6 +121,8 @@ class LibraryWindow(ctk.CTkToplevel):
         self.library = Library()
         self.nodes = {}
         self.assign = assign
+        self.on_active = on_active
+        self.count = count
         self.columnconfigure(0, weight=1)
         self.rowconfigure(2, weight=1)
         bar = ctk.CTkFrame(self)
@@ -180,7 +182,6 @@ class LibraryWindow(ctk.CTkToplevel):
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.refresh()
         self.wait_visibility()
-        self.grab_set()
         if path:
             self.load(path)
         else:
@@ -250,7 +251,7 @@ class LibraryWindow(ctk.CTkToplevel):
         self.into.configure(state="normal" if item else "disabled")
         preview(self.sample, material)
         if self.assign:
-            self.apply_button.configure(state="normal" if material else "disabled")
+            self.apply_button.configure(state="normal" if material and self.count else "disabled")
         if material:
             a = material.assortment
             title = "Сортамент" if a else "Материал"
@@ -294,7 +295,6 @@ class LibraryWindow(ctk.CTkToplevel):
                                                   if n.material and n.material.assortment)]))
             form = MaterialForm(self, node.material, kinds)
             self.wait_window(form)
-            self.grab_set()
             if not form.result:
                 return
             node.material = form.result
@@ -357,7 +357,6 @@ class LibraryWindow(ctk.CTkToplevel):
         dialog.wait_visibility()
         dialog.grab_set()
         self.wait_window(dialog)
-        self.grab_set()
 
     def load(self, path):
         try:
@@ -407,6 +406,8 @@ class LibraryWindow(ctk.CTkToplevel):
             self.destroy()
 
     def apply_active(self):
+        if getattr(self.master, "_background_active", False):
+            return
         from integrations.kompas.material_assignment import assign_active
 
         material = self.current().material
@@ -425,9 +426,15 @@ class LibraryWindow(ctk.CTkToplevel):
             return
         if name:
             self.status.configure(text="Назначено. Сохраните в КОМПАСе.")
+            if self.on_active:
+                self.on_active(name)
+
+    def set_selection(self, source, count):
+        self.count = count
+        self.apply_button.configure(text=f"{source} · Назначить материал · {count}",
+                                    state="normal" if count and self.current().material else "disabled")
 
     def apply(self):
         material = self.current().material
-        if material and self.leave():
-            self.destroy()
+        if material and self.assign and self.count:
             self.assign(material)

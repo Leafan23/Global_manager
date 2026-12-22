@@ -28,7 +28,7 @@ def reference_path(value, owner):
 def iter_occurrences(rows, assembly_path="", *, expand_other=True) -> Iterator[Occurrence]:
     """Keep local row quantities intact. Embedded rows open in their nearest owner."""
     root = reference_path(assembly_path, None) if assembly_path else None
-    pending = [(row, None, root) for row in rows]
+    pending = [(row, None, root) for row in reversed(rows)]
     while pending:
         row, parent, owner = pending.pop()
         model = reference_path(row.file_path, owner) if row.file_path else None
@@ -38,7 +38,7 @@ def iter_occurrences(rows, assembly_path="", *, expand_other=True) -> Iterator[O
         yield item
         if not expand_other and row.is_other_assembly:
             continue
-        pending.extend((child, item, model or owner) for child in row.children)
+        pending.extend((child, item, model or owner) for child in reversed(row.children))
 
 
 @dataclass(frozen=True)

@@ -22,7 +22,7 @@ class SpecificationRow:
     file_path: str = field(default="", compare=False)
     note: str = ""
     material: str = ""
-    mass_kg: float | None = 0.0
+    mass_kg: float | None = field(default=0.0, compare=False)
     is_body: bool = False
     attached_documents: tuple[str, ...] = ()
     sheet_formats: str = ""
@@ -41,6 +41,7 @@ class SpecificationRow:
     supply_document: str = ""
     supplier: str = ""
     body_ids: tuple[int, ...] = field(default=(), compare=False)
+    unsaved: bool = field(default=False, compare=False)
 
     @property
     def is_other_assembly(self) -> bool:
@@ -62,3 +63,6 @@ class AssemblyScan:
     product_code: str = ""
     supply_document: str = ""
     supplier: str = ""
+    material: str = ""
+    unsaved: bool = False
+    material_units: tuple[str, ...] = ()

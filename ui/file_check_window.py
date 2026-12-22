@@ -36,6 +36,7 @@ _ACTIONS = {
     IssueKind.OCCURRENCE_READ: "Проверить доступность модели",
     IssueKind.MODEL_MARKING: "Присвоить обозначение модели",
     IssueKind.DRAWING_READ: "Проверить основную надпись документа",
+    IssueKind.MATERIAL_UNIT: "Указать единицу измерения в начале примечания материала",
 }
 _RENAME = {
     ".cdw": "Переименовать файл чертежа",

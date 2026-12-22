@@ -47,16 +47,10 @@ def _quantity(value):
 
 
 def material_amount(properties, quantity=None, unit=""):
-    node = properties.find("./property[@id='quantity']")
-    raw = _value(properties, "quantity/value", "quantity", "count")
-    unit = unit or _value(properties, "quantity/unit", "quantity/unitName", "unit", "unitName",
-                          "measureUnit", "unitOfMeasure")
-    if node is not None:
-        unit = unit or node.get("unitName") or node.get("unit", "")
-    if not unit and raw:
-        _, unit = parse_amount(raw)
-    amount, unit = parse_amount(raw if quantity in (None, "") else quantity, unit)
-    return amount, unit or known_unit(_value(properties, "note"))
+    if quantity in (None, ""):
+        quantity = _value(properties, "quantity/value", "quantity", "count")
+    amount, _ = parse_amount(quantity)
+    return amount, known_unit(_value(properties, "note"))
 
 
 def _row(properties, key, quantity, links, unit=""):
@@ -92,21 +86,7 @@ def _link_quantity(manager, product, embodiment):
     return value if ok else None
 
 
-def _link_unit(manager, product, embodiment):
-    import pythoncom
-    from pywintypes import com_error
 
-    raw = manager._oleobj_
-    for attribute in ("unitName", "unit", "measureUnit"):
-        try:
-            value = raw.Invoke(raw.GetIDsOfNames(0, "ObjectLinkAttribute"), 0,
-                               pythoncom.DISPATCH_PROPERTYGET, True,
-                               product, embodiment, "quantity", attribute)
-        except com_error:
-            continue
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return ""
 
 
 def read_product_extras(document, directory: str | Path) -> list[SpecificationRow]:
@@ -149,10 +129,7 @@ def read_product_extras(document, directory: str | Path) -> list[SpecificationRo
             quantity = _value(properties, "quantity", "count")
         documents = _dispatch_items(reader.indexed_property(manager, "ObjectAttachedDocuments", item))
         links = tuple(dict.fromkeys(str(Path(directory) / link) for link in documents if link and ">" not in link))
-        unit = ""
-        if _value(properties, "SPCSection/sectionName", "SPCSection").casefold() == "материалы":
-            unit = _link_unit(manager, item, embodiment)
-        row = _row(properties, key, quantity, links, unit)
+        row = _row(properties, key, quantity, links)
         if row is not None:
             rows.append(row)
     return rows
